@@ -12,7 +12,7 @@
   could go unseen. The text now uses Hermes's command field, which chat cards show whole or answer with only Deny; the
   CLI prints a long text above its panel. This needs Hermes 0.23.1 (0.23.0 cuts long chat cards), the new minimum.
 - **Security, changes what works:** commands, typed text and job input in which Hermes masks a secret on the card are
-  now refused, also in YOLO mode, because a command could hide in the masked part. Let the command read
+  now refused, also in YOLO mode, because a command could hide in the masked part. Let the command load
   the secret from a file on the Mac instead (see the README). Phone numbers still work, one approval per call. A command
   or text of more than 100,000 characters is refused too.
 - **Security:** `.git`, credential and startup-file checks compare names the way macOS does, so `.GIT/hooks`,

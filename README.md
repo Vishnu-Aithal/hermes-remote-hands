@@ -80,11 +80,12 @@ server never grants it on the Mac.
 - **The card shows the whole text**, or offers only Deny. In the CLI, text too long for the panel is printed above it.
   More than 100,000 characters is refused.
 - **Secrets on the card:** Hermes masks them, so you couldn't see all of what would run. Commands, typed text, job input
-  and writes to startup, credential, system and `.git` files that contain something masked are refused, also in
-  YOLO mode (Hermes's own check for dangerous commands may still ask first). Keep the secret in a file on the Mac and let the command read it, for example
-  `API_KEY=$(cat ~/.keys/api) some-command`, without quotes around `$(…)`, which would get it masked too. Hermes goes by what looks like a secret, so harmless text such as
-  `PASSWORD=test` is refused too. Exceptions, each approved for one call only:
-  - a phone number such as `+15551234567`, of which only middle digits are hidden;
+  and writes to startup, credential, system and `.git` files that contain something masked are refused, also in YOLO
+  mode (Hermes's own check for dangerous commands may still ask first). Instead, keep the secret in a file on the Mac
+  that sets it, with a line like `export DB_PASSWORD=value`, and load that file in the command:
+  `. ~/.keys/app.env && some-command`. Hermes goes by what looks like a secret, so harmless text such as
+  `PASSWORD=test` is refused too. Exceptions, never covered by a Session or Always answer when a card shows them:
+  - phone numbers such as `+15551234567`, separated by spaces, of which only middle digits are hidden;
   - file content written elsewhere and search patterns, which nothing runs by itself: the prompt says that parts are
     hidden.
 - **Reads outside your project folders** need their own per-session grant, separate from project reads.

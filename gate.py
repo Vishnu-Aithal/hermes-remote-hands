@@ -105,9 +105,9 @@ def ask(tool: str, rule_key: str, text: str, command: str = "", content: str = "
     if hidden is None:
         return {"approved": False, "message": (
             "Refused: this text contains something Hermes hides as a secret on approval cards, so the user could not "
-            "check all of what would run. Nothing was done. Keep the secret in a file on the Mac and let the command "
-            "read it, for example API_KEY=$(cat ~/.keys/api) some-command (no quotes around $(...), or it is hidden "
-            "too), or ask the user to do this step.")}
+            "check all of what would run. Nothing was done. Keep the secret in a file on the Mac that sets it (a line "
+            "like export NAME=value) and load that file in the command: . ~/.keys/app.env && some-command. Or ask the "
+            "user to do this step.")}
     note = ""
     if notes:
         rule_key = f"{rule_key}:once:{os.urandom(8).hex()}"
