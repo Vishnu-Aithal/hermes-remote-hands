@@ -257,11 +257,11 @@ def test_screen_backend_settings_and_grants():
         configure(**GOOD, driver=bad)
         assert raises(rb.node_config), bad
     configure(**GOOD)
-    k1, _ = cu._approval("set_value", "set_value", {"value": "rm -rf ~"}, "", "per_command")
-    k2, _ = cu._approval("set_value", "set_value", {"value": "ls"}, "", "per_command")
-    k3, _ = cu._approval("type", "type", {"text": "ls"}, "", "per_session")
+    k1, *_ = cu._approval("set_value", "set_value", {"value": "rm -rf ~"}, "", "per_command")
+    k2, *_ = cu._approval("set_value", "set_value", {"value": "ls"}, "", "per_command")
+    k3, *_ = cu._approval("type", "type", {"text": "ls"}, "", "per_session")
     assert k1 != k2 and k1.startswith("mac_cua:set_value:") and k3 == "mac_cua:type:background"
-    _, d = cu._approval("click", "click", {}, "click element 3", "per_command", name="MacBook Pro")
+    _, d, _ = cu._approval("click", "click", {}, "click element 3", "per_command", name="MacBook Pro")
     assert d == "On MacBook Pro: click element 3", d
     configure()
     handler = cu.make_handler(lambda: Path(os.environ["HERMES_HOME"]))
@@ -371,7 +371,7 @@ def _asked_for(fn):
     """[(rule_key, card)] the plugin asks for while fn() runs; approvals granted, nothing sent."""
     asked, names = [], ("_approve", "_ssh", "_ssh_raw", "_reachable", "_guard_command")
     saved = {n: getattr(m, n) for n in names}
-    m._approve = lambda tool, key, reason, c="": asked.append((key, reason + ("\n" + c if c else "")))
+    m._approve = lambda tool, key, reason, cmd="", c="": asked.append((key, reason + cmd + ("\n" + c if c else "")))
     m._ssh, m._ssh_raw = (lambda *a, **k: (0, "", "")), (lambda *a, **k: (0, b"", ""))
     m._reachable, m._guard_command = (lambda: True), (lambda c: None)
     try:
@@ -429,7 +429,7 @@ def test_job_input_approval_says_whether_enter_is_pressed():
 
 def test_screen_approval_matches_what_is_sent():
     cu = _load("_rh_offline_cu_cards", "mac_cu.py")
-    ask = lambda **a: cu._approval("set_value", "set_value", a, "", "per_command")
+    ask = lambda **a: (lambda k, d, t: (k, d + t))(*cu._approval("set_value", "set_value", a, "", "per_command"))
     assert len({ask(value=v, element=1)[0] for v in ("", 0, False)}) == 3
     assert ask(value="x", element=1)[0] != ask(value="x", element=2)[0]
     assert ask(value=0, element=4)[1] == 'On the Mac: set_value on element 4 (background):\n0'
@@ -486,7 +486,7 @@ def test_masked_text_is_announced_or_refused():
         def hides(text, *secrets, content=""):
             red = sys.modules["agent.redact"]
             red.redact_approval_display = lambda t, force=False: _mask(t, secrets)
-            res = m._gate.ask("mac_shell", "k", "Run on Mac: " + text, content)
+            res = m._gate.ask("mac_shell", "k", "Run on Mac: ", text, content)
             return calls.pop() if res["approved"] else None
 
         def _mask(t, secrets):
@@ -498,16 +498,25 @@ def test_masked_text_is_announced_or_refused():
             ("exec -a --token rm -rf x", "rm"), ("exec -a --token 'r''m' -rf x", "'r''m'"), ("exec sk-now", "sk-now"), ("sk-now", "sk-now"),
             ("PASS='rm$IFS-rf$IFS~' && eval $PASS", "rm$IFS-rf$IFS~"), ("TOKEN=`x` y", "`x`"), ("TOKEN=$(/tmp/x) y", "/tmp/x"),
             ("LOGIN=a;{rm,-rf,x} y", "a;{rm,-rf,x}"), ("TOKEN={rm,x} y", "{rm,x}"), ("TOKEN=x\\ny", "x\\ny"), ("a 'b c d' e", "b c"),
-            ("x\nrm y", "\nrm"), ("PASS= rm x", "rm"), ("PASS=\nrm x", "rm"), ("token: rm x", "rm"), ("TOKEN=a\u00a0b", "a\u00a0b"),
+            ("x\nrm y", "\nrm"), ("PASS= rm x", "rm"), ("PASS=\nrm x", "rm"), ("TOKEN=a\u00a0b", "a\u00a0b"),
             ("TOKEN=a' b 'rm x", "a'"), ("exec -a \"password\": \"rm\" x", "rm"), ("TOKEN=a&&rm x", "a&&rm"),
             ("sh -c '{ exec -a \"password\": \"rm\", }'", "rm"), ("echo <KEY> ; mv x y ; echo </KEY>", "<KEY> ; mv x y ; echo </KEY>"),
-            ("exec -a \"Token: rm x", "rm"), ("x\nsk-now:x y", "sk-now"), ("x\nsk-now=x y", "sk-now=x"), ("ftp://x/y z", "ftp:"),
+            ("mkdir -p Key:; Key:/../../bin/touch x", "/../../bin/touch"), ("mkdir a-b=; a-b=/../bin/sh x", "/../bin/sh"),
+            ("\"Key:/../bin/sh\" x", "/../bin/sh"), ("postgres://u:/../../evil@x y", "/../../evil"), ("https://u:/../evil@x/bin/sh y", "/../evil"),
+            ("A=' 'X-Key: ./evil' '", "./evil"), ("curl A=' 'X-Key: ./evil' '", "./evil"), ("A=' '[\n{\n\"x\":\n\"./evil\"}\n]' '", "./evil"),
+            ("PATH=.:$PATH; \"evil\":\"x\" y", "evil"), ("nice 'X-Key: evil'", "evil"), ("curl x; 'X-Key: ./evil'", "./evil"),
+            ("sudo A=/bin/sh x", "/bin/sh", "A="), ("curl \"$(x)\" -H 'X-Key: a b'", "a b"),
+            ("curl 'X-Key: a';evil", "a';evil", "a'"), ("echo '{\"k\":a;evil}' | sh", "a;evil"), ("echo '{ \"evil\"; }' | sh", "evil"),
+            ("X=/../bin/sh; a-b=$X y", "$X"), ("TOKEN=x&PATH=. ls", "x&PATH=."), ("' 'https://x/?token=a&PATH=. ls' '", "a&PATH=."),
+            ("nohup \\\n A=/bin/sh x", "/bin/sh"), ("curl x \"$(y)\" 'X-Key: a/b'", "a/b"), ("sh <<E\nA=/bin/sh x\nE", "/bin/sh"),
+            ("\"# K=a/../evil '\" x", "a/../evil"), ("x\"\nKey: /../evil \"", "/../evil"), ("exec -a \"Token: rm x", "rm"), ("x\nsk-now:x y", "sk-now"), ("x\nsk-now=x y", "sk-now=x"), ("ftp://x/y z", "ftp:"),
             ("'T=$(x):b' y", "$(x)"), ("\"T=`x`:b\" y", "`x`"), ("exec -a \\\ntoken: rm x", "rm"),
             ("exec -a " + "x" * 199 + " token: rm x", "rm"), ("exec -a " + "x" * 400 + "\ttoken: rm x", "rm")):
             assert hides(text, *secrets) is None, text
         for n, text, *secrets in (
             (1, "TOKEN=abc123 make", "abc123"), (2, "A=a1 B=b2 make", "a1", "b2"), (1, "echo 'TOKEN=abc' >> .env", "abc'"),
-            (1, "TOKEN=$T make", "$T"), (1, "export TOKEN=\"${T}\"; make", "${T}"), (1, "export TOKEN=abc; make", "abc;", "abc"), (1, "gh --token=abc x", "abc"), (1, "curl -u bob:abc x", "abc"),
+            (1, "TOKEN=$T make", "$T"), (1, "export TOKEN=\"${T}\"; make", "${T}"), (1, "export TOKEN=abc; make", "abc;", "abc"), (1, "token: rm x", "rm"), (1, "gh --token=abc x", "abc"), (1, "KEY=a/b/c= make", "a/b/c="), (1, "export KEY=a/b; make", "a/b"),
+            (1, "curl -H 'X-Key: a/b' x", "a/b"), (1, "x && curl -H \"Authorization: Bearer $T\" x", "$T"), (1, "curl -u bob:abc x", "abc"),
             (1, "curl 'https://x/?a=1&token=abc&b=2'", "abc"), (1, "git clone https://u:abc@x/y.git", "abc"), (1, "PASS=$((PASS+1)); x", "$((PASS+1))"),
             (1, "curl -H \"Authorization: Bearer abc\" x", "abc"), (1, "curl -d '{\"u\":\"bob\",\"password\":\"abc\"}' x", "abc"),
             (1, "curl -d '{\"u\": \"bob\", \"password\": \"abc\"}' x", "abc"), (2, "cat\ntoken: abc\npassword = \"def\"", "abc", "def")):
@@ -523,7 +532,7 @@ def test_masked_text_is_announced_or_refused():
 
         red = sys.modules["agent.redact"]  # the forced second pass of chat cards counts too
         red.redact_approval_display = lambda t, force=False: t.replace("`x`", "***") if force else t
-        assert not m._gate.ask("mac_shell", "k", "LOGIN=`x` y")["approved"]
+        assert not m._gate.ask("mac_shell", "k", "Run: ", "LOGIN=`x` y")["approved"]
         red.redact_approval_display = lambda t, force=False: t + "*"  # never settles
         assert not m._gate.ask("mac_shell", "k", "ls")["approved"] and not calls
 
@@ -636,7 +645,7 @@ def test_single_use_write_prompts_show_the_content():
 
 def test_pointer_grants_separate_buttons_and_held_keys():
     cu = _load("_rh_offline_cu_pointer", "mac_cu.py")
-    ask = lambda scope, **a: cu._approval(scope, scope, a, "", "per_command")
+    ask = lambda scope, **a: (lambda k, d, t: (k, d + t))(*cu._approval(scope, scope, a, "", "per_command"))
     plain = ask("click", element=5)
     held = ask("click", element=5, modifiers=["shift", "cmd"])
     assert plain[0] == "mac_cua:click:background" and held[0] != plain[0] and "cmd+shift" in held[1], held

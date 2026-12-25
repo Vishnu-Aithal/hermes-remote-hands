@@ -14,29 +14,27 @@ command field, plus two things the gate doesn't do:
 from __future__ import annotations
 
 import functools
-import json
 import os
 import re
 import shutil
 import sys
 import unicodedata
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
-# The forms a masked word may have. Each is data wherever a shell meets it: at worst it is looked up as a program with
-# the visible part in its name (`TOKEN=…`, `user:…`, `"key":"…",`). A bare masked word could itself be the program.
-_V = r"[A-Za-z0-9_\-.+/=:@%,~!?#^*]*"  # a plain value: no spaces, quotes, `$`, brackets, separators or escapes
+MAX_TEXT = 100_000  # nobody can review more on a card, and masking it several times would take minutes
+
+_V = r"[A-Za-z0-9_\-.+/=:@%,~!?#^*]"  # characters of a plain value: no space, quote, `$`, bracket, separator or escape
 _VAR = r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"  # or exactly one variable
-_VALUE = rf"""(?:{_V}|{_VAR}|"(?:{_V}|{_VAR})"|'{_V}'|\$\(\(\w+[+\-]\d+\)\))"""
-# Group 1 is the part that has to stay visible: hidden as well, the word could be the name of a program.
-_NAMED_RE = re.compile(rf"""(-{{0,2}}[A-Za-z_][\w.\-]*[=:]){_VALUE};?""", re.ASCII)
-_QUOTED_NAMED_RE = re.compile(rf"""((["'])-{{0,2}}[A-Za-z_][\w.\-]*[=:]){_V}\2;?""", re.ASCII)
-_URL_RE = re.compile(rf"""(?=(.*?://))(["']?)(?:-{{0,2}}[A-Za-z_][\w.\-]*=)?[a-z][a-z0-9+.\-]*://{_V}(?:&[A-Za-z_]\w*={_V})*\2""",
-                     re.ASCII)
-_JSON_WORD_RE = re.compile(rf"""'?[{{\[]*(?:"[\w.\-]+":(?:"{_V}"|[\w.\-]+|[{{\[]+)[,}}\]]*)+'?""", re.ASCII)
-_JSON_VALUE_RE = re.compile(rf"""(?:"{_V}"|[\w.\-]+)[,}}\]]+'?""", re.ASCII)
-_JSON_ARG_RE = re.compile(r"(?<=[ \t\n])'([{\[][^']*[}\]])'(?=[ \t\n]|$)")
-_HEADER_RE = re.compile(rf"""(?:^|[ \t\n])(["'])[A-Za-z][\w\-]*:[ ](?:(?:Bearer|Basic|Token|token)[ ])?(?:{_V}|{_VAR})\1$""", re.ASCII)
-_KEY_LINE_RE = re.compile(rf"""[ \t]*(["']?)[A-Za-z_][\w.\-]*\1(?::|[ ]=)[ ]{_VALUE},?$""", re.ASCII)
+_VALUE = rf"""(?:{_V}*|{_VAR}|"(?:{_V}*|{_VAR})"|'{_V}*'|\$\(\(\w+[+\-]\d+\)\))"""
+_WORD_RE = re.compile(rf"(?:{_V}|&[A-Za-z_]\w*=)*;?", re.ASCII)
+_NAME_RE = re.compile(r"[A-Za-z_][\w.\-]*[=:]", re.ASCII)
+_ASSIGN_RE = re.compile(rf"[A-Za-z_]\w*={_VALUE};?", re.ASCII)
+_KEY_LINE_RE = re.compile(rf"""[ \t]*(["']?)[A-Za-z_][\w.\-]*\1(?::|[ ]=)[ ]{_VALUE},?""", re.ASCII)
+_QUOTED_ARG_RE = re.compile(r"""["'](?:[{\[]|[A-Za-z][\w\-]*:[ ])""", re.ASCII)
+# {quote character: what a masked word in such an argument may look like, up to the end of the argument}
+_IN_QUOTES_RE = {q: re.compile(rf"""(?:{_V}|[{{}}\[\]{other}]|{_VAR})*;?(?:{q};?)?""", re.ASCII) for q, other in ("'\"", "\"'")}
+_AFTER_KEY_RE = re.compile(rf"""(?:[\w"]:[ \t]*|[ ](?:Bearer|Basic|Token|token)[ ])"?{_V}*$""", re.ASCII)
+_DATA_PROGRAMS = {"curl", "wget", "http", "https", "xh", "echo"}  # they never run their arguments
 
 
 def _as_displayed(text: str) -> Optional[str]:
@@ -61,44 +59,103 @@ def _spaced_as_shown(plain: str, shown: str) -> str:
                   lambda m: f"{m[1]}=" if f"{m[2]}=" in shown and f"{m[2]} = " not in shown else m[0], plain)
 
 
-def _json_args(text: str) -> list[tuple[int, int]]:
-    spans = []
-    for m in _JSON_ARG_RE.finditer(text):
-        try:
-            json.loads(m[1])
-        except ValueError:
-            continue
-        spans.append(m.span(1))
-    return spans
+class _Place(NamedTuple):
+    program: str  # the first word of the same simple command
+    assigning: bool  # only NAME=value words (or `export`) come before
+    quoted: bool  # it starts inside quotes
+    argument: str  # the start of the quoted argument it is in or opens, or ""
 
 
-def _only_data(before: str, word: str, shown: str, in_json: bool, last: bool) -> bool:
-    """Whether the masked *word*, displayed as *shown* after *before*, has a form that can only be data."""
+def _shell_places(text: str) -> dict[int, _Place]:
+    """{offset: place} for every offset where a run of non-blank characters starts in shell text *text*. Offsets after
+    the first construct this small reader does not follow (substitution, heredoc, grouping, a comment with quotes in it)
+    are missing."""
+    out: dict[int, _Place] = {}
+    program, assigning, word_at, quote, quote_at, i, blank = "", True, -1, "", 0, 0, True
+    while i < len(text):
+        c, two = text[i], text[i:i + 2]
+        if blank and c not in " \t\n":
+            opened = quote_at if quote else i if c in "\"'" else -1
+            out[i] = _Place(program, assigning, bool(quote), text[opened:opened + 80] if opened == (word_at if quote else i) else "")
+        blank = c in " \t\n"
+        if quote:
+            if c == quote:
+                quote = ""
+            elif quote == '"' and (c == "`" or two == "$("):
+                break
+            elif quote == '"' and c == "\\":
+                i += 1
+            i += 1
+        elif c in " \t\n;|&" and not (c == "&" and text[i - 1:i] in ("<", ">")):
+            if word_at >= 0:
+                word, word_at = text[word_at:i], -1
+                assigning = assigning and bool(_ASSIGN_RE.fullmatch(word) or not program and word == "export")
+                program = program or word
+            if c not in " \t":
+                program, assigning = "", True
+            i += 1
+        elif c == "$" and (known := re.compile(rf"\$\(\(\w+[+\-]\d+\)\)|{_VAR}", re.ASCII).match(text, i)):
+            word_at = i if word_at < 0 else word_at
+            i = known.end()
+        elif c in "`(){}" or two in ("<<", "$'", '$"'):
+            break
+        elif c == "#" and word_at < 0:
+            i = re.compile(r"[^\n\"'\\`]*").match(text, i).end()
+            if text[i:i + 1] not in ("", "\n"):
+                break
+        else:
+            word_at = i if word_at < 0 else word_at
+            if c in "\"'":
+                quote, quote_at = c, i
+            i += 2 if c == "\\" else 1
+    return out
+
+
+def _only_data(command: str, at: int, word: str, shown: str, place: Optional[_Place]) -> bool:
+    """Whether the masked *word* at offset *at* of *command*, displayed as *shown*, can only be data: either its name is
+    visible, or it stands where the shell or the visible program treats it as data."""
+    end = at + len(word)
     for c in "\"'":  # a quote that is closed in the text but not on the card would change how the rest reads
-        if word.count(c) % 2 and not shown.count(c) % 2 and not last:
+        if word.count(c) % 2 and not shown.count(c) % 2 and end < len(command):
             return False
     if word.endswith(";") and not shown.endswith(";"):
         return False
-    if named := _NAMED_RE.fullmatch(word) or _QUOTED_NAMED_RE.fullmatch(word) or _URL_RE.fullmatch(word):
-        return shown.startswith(named[1])
-    line = before[before.rfind("\n") + 1:] + word
-    continued = before[:len(before) - (len(line) - len(word))].endswith("\\\n")  # then the line isn't a command's start
-    return bool(_JSON_WORD_RE.fullmatch(word)
-                or in_json and _JSON_VALUE_RE.fullmatch(word)
-                or _HEADER_RE.search(line) or not continued and _KEY_LINE_RE.match(line))
+    head = len(os.path.commonprefix([word, shown]))
+    tail = len(os.path.commonprefix([word[head:][::-1], shown[head:][::-1]]))
+    before, hidden, after = word[:head], word[head:len(word) - tail], word[len(word) - tail:]
+    path = "/" in hidden or "$" in hidden  # it could lead to any file
+    argument = place.argument if place else ""
+    marks = [c for c in word if c in "\"'"]
+    bare = word if len(marks) > 2 or len(set(marks)) > 1 else re.sub("[\"']", "", word)
+    whole = argument and len(marks) == 2 and word[0] == argument[0] == word.rstrip(";")[-1]
+    if not path and ("&" not in word or whole) and _WORD_RE.fullmatch(bare):
+        # Even looked up as a program, its file name shows: `TOKEN=…`, `user:…`, or what follows `https://…@host/`.
+        if _NAME_RE.search(before.rpartition("/")[2]):
+            return True
+        if re.fullmatch(r"[\"']?[a-z][a-z0-9+.\-]*://", before) and re.match(r"[\w.\-]*@[\w.\-]+(?::\d+)?/.*\w", after, re.ASCII):
+            return True
+    if place and place.assigning and not place.quoted and _ASSIGN_RE.fullmatch(word) and "=" in before:
+        return True
+    if place and place.program in _DATA_PROGRAMS and _QUOTED_ARG_RE.match(argument):
+        opens = command.startswith(argument, at) and word[0] == argument[0] and command[at - 1] in " \t"
+        if _IN_QUOTES_RE[argument[0]].fullmatch(word[opens:]) and _AFTER_KEY_RE.search(command[max(0, at - 100):at] + before):
+            return True
+    start = command.rfind("\n", max(0, at - 200), at) + 1  # a `key: value` line: at worst `key:` is the program
+    if not start and at > 200 or command[max(0, start - 2):start] == "\\\n":
+        return False
+    return bool(_KEY_LINE_RE.fullmatch(command[start:end])) and (not path or place is not None and not place.quoted)
 
 
 def _hidden_values(plain: str, shown: str) -> Optional[int]:
-    """How many words of *plain* are masked in *shown*, or None unless all of them can only be data."""
+    """How many words of the command *plain* are masked in *shown*, or None unless all of them can only be data."""
     plain = _spaced_as_shown(plain, shown)
     a, b = re.split(r"([ \t\n]+)", plain), re.split(r"([ \t\n]+)", shown)
     if len(a) != len(b) or a[1::2] != b[1::2]:  # a mask that swallowed a space or a line break
         return None
-    spans, at, hidden = _json_args(plain), 0, 0
-    for i, (x, y) in enumerate(zip(a, b)):
+    places, at, hidden = _shell_places(plain), 0, 0
+    for x, y in zip(a, b):
         if x != y:
-            in_json = any(start <= at < end for start, end in spans)
-            if not _only_data(plain[:at], x, y, in_json, i == len(a) - 1):
+            if not _only_data(plain, at, x, y, places.get(at)):
                 return None
             hidden += 1
         at += len(x)
@@ -126,26 +183,33 @@ def _cli_callback(approval: Any) -> Any:
     return show_then_ask
 
 
-def quoted(text: str) -> str:
-    """*text* as the end of a prompt, on its own lines and without added quotes: a mask that swallows a closing quote
+def quoted(text: str) -> tuple[str, str]:
+    """(what to put before it, *text*) for the end of a prompt, on its own lines and without added quotes: a mask that swallows a closing quote
     would make the rest of the card read wrongly."""
     if not text.strip():
-        return f": {text!r}"
+        return f": {text!r}", ""
     around = "" if text == text.strip() else " (spaces or line breaks around it)"
-    return f"{around}:\n{text}"
+    return f"{around}:\n", text
 
 
-def ask(tool: str, rule_key: str, text: str, content: str = "") -> dict[str, Any]:
-    """Hermes's approval result (``approved``, ``message``) for *text*. *content* is file content shown below it that
-    nothing runs by itself: masked parts of it are announced, never refused. Raises when the gate is unavailable or
-    changed; callers must treat that as a refusal."""
+def ask(tool: str, rule_key: str, text: str, command: str = "", content: str = "") -> dict[str, Any]:
+    """Hermes's approval result (``approved``, ``message``) for *text* followed by *command*, or by *content*: text that
+    nothing runs by itself, whose masked parts are announced, never refused. Nothing may be masked in *text*. Raises when
+    the gate is unavailable or changed; callers must treat that as a refusal."""
     from agent.redact import sanitize_command_for_display
     from tools import approval
-    plain, shown = sanitize_command_for_display(text), _as_displayed(text)
+    if len(text) + len(command) + len(content) > MAX_TEXT:
+        return {"approved": False, "message": (
+            f"Refused without asking: more than {MAX_TEXT:,} characters can't be reviewed on an approval card. Nothing "
+            "was done. Write large content to a file with mac_file instead.")}
+    top = sanitize_command_for_display(text)
+    plain, shown = sanitize_command_for_display(text + command), _as_displayed(text + command)
     if plain != shown:
-        text = _BEFORE_SEMICOLON_RE.sub(r"\1 ;", text)
-        plain, shown = sanitize_command_for_display(text), _as_displayed(text)
-    hidden = 0 if plain == shown else None if shown is None else _hidden_values(plain, shown)
+        command = _BEFORE_SEMICOLON_RE.sub(r"\1 ;", command)
+        plain, shown = sanitize_command_for_display(text + command), _as_displayed(text + command)
+    hidden: Optional[int] = 0
+    if plain != shown:
+        hidden = None if shown is None or not shown.startswith(top) else _hidden_values(plain[len(top):], shown[len(top):])
     notes = [f"{hidden} hidden value{'s' if hidden > 1 else ''}"] if hidden else []
     if content and hidden is not None:
         body = _as_displayed(content)
@@ -157,10 +221,10 @@ def ask(tool: str, rule_key: str, text: str, content: str = "") -> dict[str, Any
     if hidden is None:
         return {"approved": False, "message": (
             "Refused without asking: Hermes hides part of this text as a secret on approval cards, and the hidden part "
-            "might be more than a value, so the user could not check what would run. Nothing was done. Hidden secrets "
-            "are accepted as NAME=value or --option=value without spaces, in a URL, in JSON or in a quoted HTTP header. "
-            "Otherwise put the secret in a file on the Mac and run a script that reads it, or ask the user to do this "
-            "step.")}
+            "might be more than a value, so the user could not check what would run. Nothing was done. The README "
+            "(Approvals) lists what is accepted. Simplest: put the secret in a file on the Mac and run a script that "
+            "reads it, or write it as NAME=value in front of the command, where the value has no spaces, quotes, "
+            "brackets or any of $ & ; | < > \\. Or ask the user to do this step.")}
     note = ""
     if notes:
         rule_key = f"{rule_key}:once:{os.urandom(8).hex()}"

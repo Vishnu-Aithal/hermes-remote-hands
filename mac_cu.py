@@ -232,8 +232,8 @@ _PER_TEXT = {"type": "text", "key": "keys", "set_value": "value"}
 
 
 def _approval(action: str, scope: str, args: dict[str, Any], summary: str, grants: str, *,
-              name: str = "the Mac") -> tuple[str, str]:
-    """(rule_key, description) for one approval scope; *name* is the Mac's configured display name."""
+              name: str = "the Mac") -> tuple[str, str, str]:
+    """(rule_key, description, text shown after it) for one approval scope; *name* is the Mac's configured display name."""
     mode = "foreground" if args.get("delivery_mode") == "foreground" else "background"
     if scope in _PER_TEXT and grants != "per_session":
         raw = args.get(_PER_TEXT[scope])
@@ -241,7 +241,8 @@ def _approval(action: str, scope: str, args: dict[str, Any], summary: str, grant
         target = f" on element {args.get('element')}" if scope == "set_value" else ""
         digest = hashlib.sha256((payload + "\x00" + target).encode("utf-8", "surrogatepass")).hexdigest()
         breaks = "; a line break in the text may act as Return" if scope == "type" and re.search(r"[\r\n]", payload) else ""
-        return f"mac_cua:{scope}:{mode}:{digest}", f"On {name}: {scope}{target} ({mode}){breaks}{_gate.quoted(payload)}"
+        lead, payload = _gate.quoted(payload)
+        return f"mac_cua:{scope}:{mode}:{digest}", f"On {name}: {scope}{target} ({mode}){breaks}{lead}", payload
     key = f"mac_cua:{scope}:{mode}"
     if scope in _POINTER:  # Hermes's summary leaves these out; an unusual button or a held key is its own grant
         button, held = str(args.get("button") or "left"), args.get("modifiers")
@@ -254,12 +255,12 @@ def _approval(action: str, scope: str, args: dict[str, Any], summary: str, grant
             summary += f" on element #{args['element']}"
         elif scope == "scroll" and args.get("coordinate"):
             summary += f" at {args['coordinate']}"
-    return key, f"On {name}: {summary}"
+    return key, f"On {name}: {summary}", ""
 
 
-def _approve(rule_key: str, description: str, scope: str) -> Optional[str]:
+def _approve(rule_key: str, description: str, text: str, scope: str) -> Optional[str]:
     try:
-        res = _gate.ask("mac_computer_use", rule_key, description)
+        res = _gate.ask("mac_computer_use", rule_key, description, text)
     except Exception as e:  # fail closed
         return json.dumps({"error": f"approval gate unavailable ({e}); refusing to act on the Mac"})
     return None if res.get("approved") else json.dumps({"error": res.get("message") or "denied by user",
@@ -321,9 +322,9 @@ def make_handler(hermes_home_fn):
         for scope in scopes:
             summary = "look at the screen (capture / list apps & windows)" if scope == "observe" \
                 else T._summarize_action(scope, args)
-            rule_key, description = _approval(action, scope, {} if scope == "observe" else args, summary, grants,
+            rule_key, description, text = _approval(action, scope, {} if scope == "observe" else args, summary, grants,
                                               name=mac_name)
-            if (err := _approve(rule_key, description, scope)) is not None:
+            if (err := _approve(rule_key, description, text, scope)) is not None:
                 return err
         sid = str(session_id or "")
         key = _key(sid)

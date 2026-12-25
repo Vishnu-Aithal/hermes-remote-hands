@@ -389,16 +389,17 @@ def _inside(real: str, roots: tuple[str, ...]) -> bool:
 
 
 def _gate_path(tool: str, verb: str, shown: str, detail: str = "", *,
-               strict_outside: bool = False, body: str = "") -> tuple[Optional[str], str]:
+               strict_outside: bool = False, body: str = "", data: str = "") -> tuple[Optional[str], str]:
     """(error or None, resolved path to operate on). Session grants (shared by all mac_* tools) only reach the
     project roots: 'mac_file:read' / 'mac_file:write' inside them, 'mac_file:read:outside' for other reads.
     Single-use prompt for: credential stores / persistence files (as written OR after resolving symlinks),
     unresolvable paths, ANY write outside the roots or into a .git dir, and strict_outside reads. A single-use
-    write prompt also shows *body*, what will be written: in full where it can run code or hold credentials."""
+    write prompt also shows *body*, what will be written: in full where it can run code or hold credentials. *data* is
+    shown on every prompt."""
     real = _resolve(shown)
     roots = _roots()
     inside = bool(real) and _inside(real, roots)
-    why = ""
+    why = code = ""
     if not real:
         why = "couldn't check the real path (is python3 installed on the Mac?)"
     elif _is_sensitive(shown, real):
@@ -419,13 +420,14 @@ def _gate_path(tool: str, verb: str, shown: str, detail: str = "", *,
                                             "smaller change.", "path": shown}), ""
             body = f"{body[:cap]}\n… (first {cap} of {len(body)} characters shown)"
         if in_full and body:  # it can run later, so what is masked in it matters as much as in a command
-            detail, body = f"{detail}\n{body}", ""
+            code, body = body, ""
     else:
         body = ""
         key = f"mac_file:{verb.lower()}" + ("" if inside else ":outside")
         tag = "" if inside else "(outside project folders) "
     via = f" → {real}" if real and real != shown else ""
-    err = _approve(tool, key, f"{tag}{verb} on {_node()['name']}: {shown}{via}{detail}", body)
+    top = f"{tag}{verb} on {_node()['name']}: {shown}{via}{detail}"
+    err = _approve(tool, key, top + ("\n" if code else ""), code, body or data)
     return err, (real or shown)
 
 
@@ -441,11 +443,11 @@ def _once_key(kind: str) -> str:
 
 # ── approvals ───────────────────────────────────────────────────────────────
 
-def _approve(tool: str, rule_key: str, reason: str, content: str = "") -> Optional[str]:
-    """None when approved, else a JSON error. Public plugin entry point into Hermes's shared human gate
+def _approve(tool: str, rule_key: str, reason: str, command: str = "", content: str = "") -> Optional[str]:
+    """None when approved, else a JSON error. The card shows *reason* + *command*, or *content* below (see gate.ask). Public plugin entry point into Hermes's shared human gate
     (session/permanent grants, CLI prompt, gateway pending, cron policy; fails closed with nobody to ask)."""
     try:
-        res = _gate.ask(tool, rule_key, reason, content)
+        res = _gate.ask(tool, rule_key, reason, command, content)
     except Exception as e:  # fail CLOSED: an approval-API change must never mean "run unapproved"
         logger.warning("hermes-remote-hands: approval gate unavailable (%s); refusing", e)
         return json.dumps({"error": f"approval gate unavailable ({e}); refusing to act on the Mac"})
@@ -485,17 +487,17 @@ def _command_gate(tool: str, command: str, cwd: str = "", job: str = "") -> Opti
     run = f"Start background job {job} on" if job else "Run on"
     real_cwd = _resolve(cwd) if cwd else ""
     if _SENSITIVE_CMD_RE.search(command) or (cwd and real_cwd and _is_sensitive(cwd, real_cwd)):
-        key, reason = _once_key("mac_shell"), f"⚠ SENSITIVE: {run} {node['name']}{where}: {command}"
+        key, reason = _once_key("mac_shell"), f"⚠ SENSITIVE: {run} {node['name']}{where}: "
     elif cwd and not real_cwd:  # fail closed (single-use) without calling a harmless command sensitive
         key = _once_key("mac_shell")
         reason = (f"⚠ couldn't check the folder {cwd} (is python3 installed on the Mac?) — "
-                  f"{run} {node['name']}: {command}")
+                  f"{run} {node['name']}: ")
     elif node.get("shell_grants") == "per_session":
-        key, reason = "mac_shell", f"{run} {node['name']}{where}: {command}"
+        key, reason = "mac_shell", f"{run} {node['name']}{where}: "
     else:
         key = f"{tool}:" + _digest(job, cwd, command)
-        reason = f"{run} {node['name']}{where}: {command}"
-    return _approve(tool, key, reason)
+        reason = f"{run} {node['name']}{where}: "
+    return _approve(tool, key, reason, command)
 
 
 def mac_shell(params: dict, **_kw) -> str:
@@ -771,9 +773,9 @@ def mac_search(params: dict, **_kw) -> str:
         glob = str(params.get("file_glob") or "")
         if not _reachable():
             return _offline()
-        err, real = _gate_path("mac_search", "Read", shown, f" (search {target}: {pattern!r}"
+        err, real = _gate_path("mac_search", "Read", shown, f" (search {target}"
                                f"{', incl. hidden files' if params.get('hidden') else ''})",
-                               strict_outside=bool(params.get("hidden")))
+                               strict_outside=bool(params.get("hidden")), data=f"Pattern: {pattern}")
         if err is not None:
             return err
         argv = ["rg", "--no-config", "--no-follow", "--color=never"]  # ignore a user ripgreprc (--follow etc.)
@@ -879,13 +881,13 @@ def mac_process(params: dict, **_kw) -> str:
             then = ", then press Enter" if press_enter else " (without Enter)"
             if "\n" in text or "\r" in text:
                 then += "; every line break in the text also acts as Enter"
-            then += _gate.quoted(text)
+            lead, typed_text = _gate.quoted(text)
             if _SENSITIVE_CMD_RE.search(text):
-                key, reason = _once_key("mac_process"), f"⚠ SENSITIVE input to job {name} on {n}{then}"
+                key, reason = _once_key("mac_process"), f"⚠ SENSITIVE input to job {name} on {n}{then}{lead}"
             else:  # Enter is what runs the text, so typing it and running it are separate grants
                 key = "mac_process:send:" + _digest(name, str(press_enter), text)
-                reason = f"Type into job {name} on {n}{then}"
-            if (err := _approve("mac_process", key, reason)) is not None:
+                reason = f"Type into job {name} on {n}{then}{lead}"
+            if (err := _approve("mac_process", key, reason, typed_text)) is not None:
                 return err
             enter = "" if not press_enter else f"; {_TMUX} send-keys -t {qp} Enter"
             # tmux takes a `;` that ends an argument as its own command separator, even with -l

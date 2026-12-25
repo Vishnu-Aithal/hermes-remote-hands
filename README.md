@@ -78,11 +78,19 @@ server never grants it on the Mac.
   These write prompts show the new content: all of it for credential, startup, system and `.git` files (over 20,000
   characters is refused), the first 1,500 characters elsewhere.
 - **The card shows the whole text**, or offers only Deny. In the CLI, text too long for the panel is printed above it.
-  Hermes masks secrets on cards. Such a prompt says how many values are hidden and covers one call. It goes ahead only
-  if every hidden word can only be a value: `NAME=value` or `--option=value` without spaces, a URL, JSON in single
-  quotes, a quoted HTTP header, or a `key: value` / `key = value` line. Anything else that Hermes hides is refused
-  without asking, for example `--password value`, a key on its own, `KEY="$(command)"` or a private key block. Use one
-  of the forms above, or keep the secret in a file on the Mac and run a script that reads it.
+  More than 100,000 characters is refused.
+- **Secrets on the card:** Hermes masks them. The prompt then says how many values are hidden and covers one call. It
+  goes ahead only if what is hidden can't be a command or a path to one:
+  - `NAME=value`, `--option=value`, `user:password`, a URL login, or a `key: value` or `key = value` line, if the
+    hidden part has no `/`;
+  - `NAME=value` in front of a command or after `export`, also with `/`;
+  - a quoted `"Header: value"` or `'{"json": "value"}'` argument of `curl`, `wget`, `http`, `xh` or `echo`, where the
+    header name or JSON key is right before the hidden value.
+
+  The value itself can't contain spaces, quotes, brackets, backslashes or `$ & ; | < >`, except `&` in a quoted URL or
+  one whole `$NAME`. Anything else is refused without asking, e.g. `--password value`, a key on its own, `KEY="$(command)"` or a private key block. Then keep the
+  secret in a file on the Mac and run a script that reads it. File content written outside startup, credential, system
+  and `.git` locations is not refused for this; the prompt says that parts of it are hidden.
 - **Reads outside your project folders** need their own per-session grant, separate from project reads.
 - **Looking at the screen** (capture / list apps & windows) needs one OK per session.
 - Hermes's terminal guards (hardline blocks, dangerous-pattern prompts) run on every `mac_shell` command.
