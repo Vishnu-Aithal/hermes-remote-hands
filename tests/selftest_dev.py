@@ -111,8 +111,8 @@ ok["proc_send_exit"] = (not r.get("running")) and "got:hello" in r.get("output",
 r = call("mac_process", action="start", name="a.b", command="true")
 ok["proc_name_dot_refused"] = "name is required" in r.get("error", "")
 call("mac_process", action="start", name="devsrv", cwd=D, command="python3 -m http.server 8765")
-time.sleep(3)
-r = call("mac_shell", command="curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/app.py")
+r = call("mac_shell", command="curl -s -o /dev/null -w '%{http_code}' --retry 15 --retry-delay 1 --retry-connrefused "
+                              "http://127.0.0.1:8765/app.py")  # a cold python3 can take several seconds to listen
 ok["dev_server"] = r.get("stdout") == "200"
 call("mac_process", action="stop", name="devsrv")
 time.sleep(1)
@@ -133,6 +133,21 @@ call("mac_file", action="read", path="~/hermes-outside-test.txt")
 ok["outside_read_separate_grant"] = last_gate()[1] == "mac_file:read:outside"
 call("mac_file", action="write", path=f"{D}/.git/hooks/pre-commit", content="x")
 ok["git_hooks_once"] = ":once:" in last_gate()[1] and ".git" in last_gate()[2]
+r = call("mac_file", action="write", path=f"{D}/.GIT/hooks/pre-push", content="x")
+ok["git_hooks_other_case_once"] = ":once:" in last_gate()[1] and "/.git/hooks/pre-push" in last_gate()[2]
+call("mac_shell", command=f"mkdir -p {D}/Library/Keychains && echo SECRETVALUE > {D}/Library/Keychains/k.json", cwd=D)
+r = call("mac_search", pattern="SECRETVALUE", path=f"{D}/library")
+ok["search_excludes_other_case"] = r.get("count") == 0 and "error" not in r
+# a job's folder is never expanded by tmux, and a missing one is an error instead of home
+call("mac_shell", command="mkdir -p '#(touch pwned)'", cwd=D)
+call("mac_process", action="start", name="devcwd", cwd=f"{D}/#(touch pwned)", command="pwd; sleep 1")
+time.sleep(3)
+r = call("mac_process", action="log", name="devcwd")
+ok["proc_cwd_literal"] = "hermes-devtest/#(touch pwned)" in r.get("output", "")
+r = call("mac_shell", command="ls pwned ~/pwned */pwned 2>/dev/null | wc -l", cwd=D)
+ok["proc_cwd_not_run"] = r.get("stdout", "").strip() == "0"
+r = call("mac_process", action="start", name="devnone", cwd=f"{D}/nope", command="pwd")
+ok["proc_missing_cwd"] = not r.get("ok") and "folder not found" in json.dumps(r)
 ok["gitconfig_sensitive"] = bool(m._SENSITIVE_PATH_RE.search("/Users/u/.gitconfig")) and \
     bool(m._SENSITIVE_PATH_RE.search("/opt/homebrew/bin/git")) and bool(m._SENSITIVE_PATH_RE.search("/Users/u/.npmrc"))
 r = call("mac_search", pattern="NPMTOKEN", path=D, hidden=True)
@@ -160,7 +175,7 @@ for _ in range(3):
 ok["fast_reuse"] = (time.monotonic() - t) / 3 < 0.35
 print(f"avg ssh call {(time.monotonic() - t) / 3:.3f}s")
 call("mac_shell", command=f"rm -rf {PROJECTS}/hermes-devtest ~/hermes-outside-test.txt; rm -f ~/Library/Logs/hermes-dev/devtest.* "
-                          "~/Library/Logs/hermes-dev/devsrv.*; echo cleaned")
+                          "~/Library/Logs/hermes-dev/devsrv.* ~/Library/Logs/hermes-dev/devcwd.*; echo cleaned")
 print("\nRESULTS", json.dumps(ok, indent=1))
 print("ALL OK" if all(ok.values()) else "FAILURES: " + ", ".join(k for k, v in ok.items() if not v))
 sys.exit(0 if all(ok.values()) else 1)

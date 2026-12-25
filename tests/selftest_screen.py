@@ -80,8 +80,13 @@ for label in ("All Clear", "7", "Multiply", "6", "Equals"):
         fail(f"click {label}: {out[:300]}")
 time.sleep(0.5)
 cu(action="capture", mode="ax", app="Calculator")
-state = json.dumps(m._backends[SID]._session.last_window_state, ensure_ascii=False)
-shown = re.findall(r'AXStaticText = \\"\W*([0-9.,]+)\\"', state)
+backend = m._backends[SID]
+query = {"pid": backend._active_pid, "window_id": backend._active_window_id, "session": backend._session_id}
+if backend._session.supports_input_property("get_window_state", "tree_format"):
+    query["tree_format"] = "markdown"  # the display is plain text: only the markdown tree lists it
+state = backend._session.call_tool("get_window_state", query)
+tree = (state.get("structuredContent") or {}).get("tree_markdown") or state.get("data") or ""
+shown = re.findall(r'AXStaticText = "\W*([0-9.,]+)"', str(tree))
 blocked = handler({"action": "key", "keys": "cmd+ctrl+q"}, session_id=SID)
 batch = handler({"action": "run_steps", "steps": [{"action": "key", "keys": "escape"}]}, session_id=SID)
 subprocess.run(["ssh", "-T", "-o", "BatchMode=yes", "--", host, "osascript -e 'quit app \"Calculator\"'"], timeout=30)

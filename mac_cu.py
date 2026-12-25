@@ -32,6 +32,17 @@ from typing import Any, Optional
 
 logger = logging.getLogger("plugins.hermes_remote_hands.mac_cu")
 
+
+def _load_gate():
+    """gate.py next to this file (plugins are loaded by path, so there is no package to import it from)."""
+    spec = importlib.util.spec_from_file_location("_hermes_remote_hands_gate", Path(__file__).with_name("gate.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_gate = _load_gate()
+
 _lock = threading.Lock()
 _backends: dict[str, Any] = {}
 _call_locks: dict[str, threading.RLock] = {}
@@ -45,6 +56,13 @@ _OBSERVE = frozenset({"capture", "list_apps", "list_windows"})
 _INPUT = frozenset({"click", "double_click", "right_click", "middle_click", "drag", "scroll", "type", "key",
                     "set_value", "focus_app"})
 _SUPPORTED = _OBSERVE | _INPUT | {"wait"}
+# Every argument it forwards. Anything else is dropped before the approval card is written, so the card can't describe
+# an argument the action ignores (Hermes 1.1 summarises a drag by a `path` that a plain drag never uses).
+_ARGS = frozenset({"action", "amount", "app", "bring_to_front", "button", "capture_after", "coordinate",
+                   "delivery_mode", "direction", "element", "from_coordinate", "keys", "mode", "modifiers", "pid",
+                   "raise_window", "seconds", "text", "to_coordinate", "value", "window_id"})
+
+_POINTER = frozenset({"click", "double_click", "right_click", "middle_click", "drag", "scroll"})
 
 # Hermes internals this tool relies on. Checked on every call so a Hermes update that renames one fails closed
 # with a clear message instead of silently skipping a safety step.
@@ -216,17 +234,30 @@ def _approval(action: str, scope: str, args: dict[str, Any], summary: str, grant
     """(rule_key, description) for one approval scope; *name* is the Mac's configured display name."""
     mode = "foreground" if args.get("delivery_mode") == "foreground" else "background"
     if scope in _PER_TEXT and grants != "per_session":
-        payload = str(args.get(_PER_TEXT[scope]) or "")
-        digest = hashlib.sha256(payload.encode("utf-8", "replace")).hexdigest()[:12]
-        shown = json.dumps(payload[:2000]) + (" …(truncated)" if len(payload) > 2000 else "")
-        return f"mac_cua:{scope}:{mode}:{digest}", f"On {name}: {scope} {shown} ({mode})"
-    return f"mac_cua:{scope}:{mode}", f"On {name}: {summary}"
+        raw = args.get(_PER_TEXT[scope])
+        payload = "" if raw is None else str(raw)  # 0 and False are real values: show and key them as sent
+        target = f" on element {args.get('element')}" if scope == "set_value" else ""
+        digest = hashlib.sha256((payload + "\x00" + target).encode("utf-8", "surrogatepass")).hexdigest()
+        shown = json.dumps(payload, ensure_ascii=False)
+        return f"mac_cua:{scope}:{mode}:{digest}", f"On {name}: {scope} {shown}{target} ({mode})"
+    key = f"mac_cua:{scope}:{mode}"
+    if scope in _POINTER:  # Hermes's summary leaves these out; an unusual button or a held key is its own grant
+        button, held = str(args.get("button") or "left"), args.get("modifiers")
+        if button != "left" and scope in ("double_click", "drag"):
+            key, summary = f"{key}:{button}", f"{summary} with the {button} button"
+        if held:
+            held = "+".join(sorted(map(str, held))) if isinstance(held, (list, tuple)) else str(held)
+            key, summary = f"{key}:{held}", f"{summary} holding {held}"
+        if scope == "scroll" and args.get("element") is not None:
+            summary += f" on element #{args['element']}"
+        elif scope == "scroll" and args.get("coordinate"):
+            summary += f" at {args['coordinate']}"
+    return key, f"On {name}: {summary}"
 
 
 def _approve(rule_key: str, description: str, scope: str) -> Optional[str]:
     try:
-        from tools.approval import request_tool_approval
-        res = request_tool_approval("mac_computer_use", description, rule_key=rule_key)
+        res = _gate.ask("mac_computer_use", rule_key, description)
     except Exception as e:  # fail closed
         return json.dumps({"error": f"approval gate unavailable ({e}); refusing to act on the Mac"})
     return None if res.get("approved") else json.dumps({"error": res.get("message") or "denied by user",
@@ -246,12 +277,19 @@ def make_handler(hermes_home_fn):
             T = _tool_module()
         except Exception as e:
             return json.dumps({"error": str(e)})
-        action = (args.get("action") or "").strip().lower()
+        args = {k: v for k, v in args.items() if k in _ARGS}
+        action = str(args.get("action") or "").strip().lower()
         if not action:
             return json.dumps({"error": "missing `action`"})
+        if action == "click" and args.get("button") in ("right", "middle"):  # same input, so the same grant
+            action = f"{args['button']}_click"
         if action not in _SUPPORTED:
             return json.dumps({"error": f"`{action}` is not supported by mac_computer_use; nothing was sent to the Mac",
                                "hint": "Send one action per call. Supported: " + ", ".join(sorted(_SUPPORTED))})
+        if action == "drag" and not (args.get("from_coordinate") and args.get("to_coordinate")):
+            # cua-driver on macOS has no element drag: say so instead of asking for approval and then failing.
+            return json.dumps({"error": "drag on the Mac needs from_coordinate and to_coordinate (element indices are not "
+                                        "supported); nothing was sent to the Mac"})
         if (err := T._reject_unsafe(action, args)) is not None:
             return err
         # capture_after returns a screenshot too, so it needs the same grant as looking at the screen.
@@ -298,7 +336,8 @@ def schema(name: str = "Mac") -> dict[str, Any]:
     s["name"] = "mac_computer_use"
     props = s["parameters"]["properties"]  # offer only what the handler accepts (see _SUPPORTED)
     props["action"]["enum"] = [a for a in props["action"]["enum"] if a in _SUPPORTED]
-    props.pop("steps", None)
+    for extra in set(props) - _ARGS:
+        del props[extra]
     if "capture_after" in props:
         props["capture_after"]["description"] = "If true, include a fresh capture after the action."
     s["description"] = (

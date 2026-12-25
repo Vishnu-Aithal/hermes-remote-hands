@@ -45,11 +45,13 @@ _SSH_OPTS = ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o
 _REQUIRED_INTERNALS = {
     "tools.computer_use.cua_backend": ("CuaDriverBackend", "_computer_use_max_image_dimension", "_cua_no_overlay",
                                        "_cua_telemetry_disabled", "_CUA_TELEMETRY_ENV_VAR"),
-    "tools.computer_use.cua_backend_session": ("_CuaDriverSession", "_AsyncBridge", "_cli_result", "_cli_run_json"),
+    "tools.computer_use.cua_backend_session": ("_CuaDriverSession", "_AsyncBridge", "_cli_result", "_cli_run_json",
+                                               "_outcome_unknown"),
 }
 _REQUIRED_METHODS = {
     "_CuaDriverSession": ("_lifecycle_coro", "_populate_capabilities", "_call_tool_via_cli", "call_tool",
-                          "set_transport_reset_callback", "supports_input_property"),
+                          "set_transport_reset_callback", "supports_input_property", "_is_closed_session_error",
+                          "_TRANSPORT_REPLAY_SAFE_TOOLS"),
     "CuaDriverBackend": ("_capture_window_state", "_handle_transport_reset", "_best_effort", "set_config",
                          "set_agent_cursor_enabled"),
 }
@@ -220,7 +222,7 @@ def _row_labels(tree: str) -> dict[int, str]:
 
 def _build_session_cls():
     from tools.computer_use import cua_backend as _cb
-    from tools.computer_use.cua_backend_session import _CuaDriverSession, _cli_result, _cli_run_json
+    from tools.computer_use.cua_backend_session import _CuaDriverSession, _cli_result, _cli_run_json, _outcome_unknown
 
     class RemoteCuaDriverSession(_CuaDriverSession):
         """``_CuaDriverSession`` whose stdio MCP child is ``ssh <host> cua-driver mcp``."""
@@ -273,6 +275,14 @@ def _build_session_cls():
             finally:
                 self._session, self._started = None, False
 
+        @staticmethod
+        def _is_closed_session_error(exc: Exception) -> bool:
+            """Also recognise the MCP SDK's own "Connection closed" error, raised when the ssh child exits (Mac asleep,
+            network change). Without it the stock code never reconnects, and calls an input whose reply was lost
+            "likely did not land" although the Mac may have performed it."""
+            return _CuaDriverSession._is_closed_session_error(exc) or (
+                type(exc).__name__ in ("MCPError", "McpError") and str(exc) == "Connection closed")
+
         def call_tool(self, name: str, args: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
             # cua-driver 0.4x addresses elements by `element_token` only and rejects the `element_index` Hermes
             # sends alongside it ("unknown argument"). Drop it only when the live schema doesn't accept it AND
@@ -280,7 +290,17 @@ def _build_session_cls():
             props = (self._tool_schemas.get(name) or {}).get("properties") or {}
             if props and "element_index" in args and "element_index" not in props and args.get("element_token"):
                 args = {k: v for k, v in args.items() if k != "element_index"}
-            result = super().call_tool(name, args, timeout=timeout)
+            try:
+                result = super().call_tool(name, args, timeout=timeout)
+            except Exception as e:
+                # Hermes 1.0 raises when the link drops during an input and reconnecting fails too; the input may still
+                # have landed. (`__context__` is the dropped call: a failed connect before sending has none.)
+                lost = e.__context__
+                if (name in self._TRANSPORT_REPLAY_SAFE_TOOLS or not isinstance(lost, Exception)
+                        or not self._is_closed_session_error(lost)):
+                    raise
+                logger.warning("hermes-remote-hands: lost the Mac during %s and could not reconnect: %s", name, e)
+                return _outcome_unknown(name, lost, "transport_outcome_unknown")
             if name == "get_window_state":
                 self.last_window_state = result
             return result
@@ -392,7 +412,29 @@ def _build_backend_cls():
         def is_available(self) -> bool:
             return True  # reachability is checked in start(), with a clear error, not in the tool-list hot path
 
+        def list_windows(self):
+            windows = super().list_windows()
+            self._no_windows = not windows
+            return windows
+
+        def _resolve_capture_windows(self, *args: Any, **kwargs: Any):
+            """The stock code explains an empty window list by looking at THIS machine's display and login session."""
+            self._no_windows = False
+            result = super()._resolve_capture_windows(*args, **kwargs)
+            if self._no_windows and hasattr(result, "window_title"):
+                result.window_title = ("the Mac reported no windows: it may be asleep or locked, or another user may be "
+                                       "logged in at its screen")
+            return result
+
         def _capture_window_state(self):
+            """Adapted capture; a locked screen is named instead of coming back as an unexplained empty window."""
+            png, mime, elements, title = self._adapted_window_state()
+            sc = (self._session.last_window_state or {}).get("structuredContent")
+            if not elements and isinstance(sc, dict) and str(sc.get("degraded_reason") or "").startswith("screen_locked"):
+                title = "the Mac's screen is locked or asleep: ask the user to unlock it, then capture again"
+            return png, mime, elements, title
+
+        def _adapted_window_state(self):
             """Stock capture, then adapt to cua-driver 0.4x snapshots: they carry no structured ``elements`` list
             (so the stock parser finds no tokens and drops digit labels like ``(7)``). Tokens are minted from the
             result's own ``snapshot_id`` (``<snapshot_id>:N``, the driver's declared rule)."""

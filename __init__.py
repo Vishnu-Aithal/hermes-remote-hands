@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import importlib.util
 import json
 import logging
 import os
@@ -22,10 +23,22 @@ import socket
 import subprocess
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Optional
 
 logger = logging.getLogger("plugins.hermes_remote_hands")
+
+
+def _load_gate():
+    """gate.py next to this file (plugins are loaded by path, so there is no package to import it from)."""
+    spec = importlib.util.spec_from_file_location("_hermes_remote_hands_gate", Path(__file__).with_name("gate.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_gate = _load_gate()
 
 # ControlMaster: reuse one connection across calls (~0.55 s handshake -> ~0.05 s). ControlPersist is short so a
 # master left over from before the Mac slept doesn't linger; ServerAlive kills a dead one in ~30 s.
@@ -44,6 +57,8 @@ def _ssh_opts() -> list[str]:
 _MAX_OUT = 50_000          # chars of stdout/stderr returned to the model
 _MAX_READ = 200_000        # bytes for mac_file read
 _MAX_WRITE = 5_000_000     # bytes for mac_file write
+_MAX_BODY = 20_000         # characters of new content a startup-file / credential / .git prompt will show (more: refused)
+_BODY_PREVIEW = 1_500      # characters shown for other single-use writes; the prompt says when there is more
 
 
 # ── node config ─────────────────────────────────────────────────────────────
@@ -276,11 +291,25 @@ _SENSITIVE_PATH_RE = re.compile(
     r"|/Library/Containers/com\.apple\."
     # persistence: shell / git / tmux startup files run code later
     r"|/\.(zshenv|zprofile|zshrc|zlogin|zlogout|bashrc|bash_profile|profile|gitconfig|tmux\.conf)$|/\.config/git(/|$)"
-    r"|^/+(etc|private|System|Library|usr|bin|sbin|opt|Applications)(/|$)", re.IGNORECASE)
+    # .vol / .nofollow / .resolve: macOS aliases that reach any file without naming it (e.g. /.vol/<dev>/<inode>)
+    r"|^/+(etc|private|System|Library|usr|bin|sbin|opt|Applications|\.vol|\.nofollow|\.resolve)(/|$)", re.IGNORECASE)
 _SEARCH_EXCLUDES = tuple(g for x in _SECRET_PARTS for g in (f"!**/{x}", f"!**/{x}/**")) + (
     "!**/Library/Containers/com.apple.*/**", "!**/.git/**")
 # A `.git` component: hooks and config execute code on the user's next git command.
-_GIT_INTERNAL_RE = re.compile(r"/\.git(/|$)")
+_GIT_INTERNAL_RE = re.compile(r"/\.git(/|$)", re.IGNORECASE)
+# Code points HFS+ ignores in file names (zero-width / direction marks).
+_IGNORABLE_RE = re.compile("[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]")
+
+
+def _fold(path: str) -> str:
+    """*path* as the Mac compares names, for the pattern checks only. macOS volumes ignore case and Unicode form by
+    default, so `.GIT/hooks` and `.con\ufb01g/gh` (fi ligature) open the same files as the plain spellings."""
+    nfd = unicodedata.normalize("NFD", _IGNORABLE_RE.sub("", path))
+    return unicodedata.normalize("NFD", nfd.casefold())
+
+
+def _is_sensitive(*paths: str) -> bool:
+    return any(_SENSITIVE_PATH_RE.search(p) or _SENSITIVE_PATH_RE.search(_fold(p)) for p in paths)
 
 
 # Commands that exfiltrate, persist, change security settings or reach the network: never covered by a grant.
@@ -291,7 +320,24 @@ _SENSITIVE_CMD_RE = re.compile(
     r"|\.bash(rc|_profile)\b|Cookies|Login Data|\.aws\b|\.gnupg\b|base64|/dev/tcp", re.IGNORECASE)
 
 
-_REALPATH_PY = "import os,sys; p=os.path.realpath(sys.argv[1]); print(p if os.path.isabs(p) and '\\n' not in p else '')"
+# Python's realpath follows every symlink (dangling ones too) but keeps the spelling it was given; the C library's then
+# returns the name as stored on disk (`.GIT` -> `.git`) for the part that exists, so checks and search excludes see it.
+_REALPATH_PY = """import ctypes, os, sys
+p = os.path.realpath(sys.argv[1])
+try:
+    f = ctypes.CDLL(None).realpath
+    f.restype, f.argtypes = ctypes.c_void_p, [ctypes.c_char_p, ctypes.c_char_p]
+    head, rest = p, []
+    while head != "/":
+        buf = ctypes.create_string_buffer(4097)
+        if f(os.fsencode(head), buf):
+            p = os.path.join(os.fsdecode(buf.value), *rest)
+            break
+        head, tail = os.path.split(head)
+        rest.insert(0, tail)
+except Exception:
+    pass
+print(p if os.path.isabs(p) and "\\n" not in p else "")"""
 
 
 def _resolve(shown: str) -> str:
@@ -341,31 +387,46 @@ def _inside(real: str, roots: tuple[str, ...]) -> bool:
 
 
 def _gate_path(tool: str, verb: str, shown: str, detail: str = "", *,
-               strict_outside: bool = False) -> tuple[Optional[str], str]:
+               strict_outside: bool = False, body: str = "") -> tuple[Optional[str], str]:
     """(error or None, resolved path to operate on). Session grants (shared by all mac_* tools) only reach the
     project roots: 'mac_file:read' / 'mac_file:write' inside them, 'mac_file:read:outside' for other reads.
     Single-use prompt for: credential stores / persistence files (as written OR after resolving symlinks),
-    unresolvable paths, ANY write outside the roots or into a .git dir, and strict_outside reads."""
+    unresolvable paths, ANY write outside the roots or into a .git dir, and strict_outside reads. A single-use
+    write prompt also shows *body*, what will be written: in full where it can run code or hold credentials."""
     real = _resolve(shown)
     roots = _roots()
     inside = bool(real) and _inside(real, roots)
     why = ""
     if not real:
         why = "couldn't check the real path (is python3 installed on the Mac?)"
-    elif _SENSITIVE_PATH_RE.search(shown) or _SENSITIVE_PATH_RE.search(real):
+    elif _is_sensitive(shown, real):
         why = "credentials / startup files"
-    elif verb == "Write" and _GIT_INTERNAL_RE.search(real):
+    elif verb == "Write" and _GIT_INTERNAL_RE.search(_fold(real)):
         why = ".git internals (hooks/config run code)"
     elif not inside and (verb == "Write" or strict_outside):
         why = "outside the project folders"
     if why:
         key, tag = _once_key("mac_file"), f"⚠ {why} — "
+        in_full = _is_sensitive(shown, real) or bool(_GIT_INTERNAL_RE.search(_fold(real)))
+        cap = _MAX_BODY if in_full else _BODY_PREVIEW
+        if len(body) > cap:
+            if in_full:
+                return json.dumps({"error": f"{len(body)} characters is too much to review on an approval card, and this "
+                                            f"location ({why}) needs its full content approved (limit {cap}). Make a "
+                                            "smaller change.", "path": shown}), ""
+            body = f"{body[:cap]}\n… (first {cap} of {len(body)} characters shown)"
+        detail += f"\n{body}" if body else ""
     else:
         key = f"mac_file:{verb.lower()}" + ("" if inside else ":outside")
         tag = "" if inside else "(outside project folders) "
     via = f" → {real}" if real and real != shown else ""
     err = _approve(tool, key, f"{tag}{verb} on {_node()['name']}: {shown}{via}{detail}")
     return err, (real or shown)
+
+
+def _digest(*parts: str) -> str:
+    """Full SHA-256 of the exact parts: a shortened one lets two texts be built that share one grant."""
+    return hashlib.sha256("\x00".join(parts).encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _once_key(kind: str) -> str:
@@ -379,8 +440,7 @@ def _approve(tool: str, rule_key: str, reason: str) -> Optional[str]:
     """None when approved, else a JSON error. Public plugin entry point into Hermes's shared human gate
     (session/permanent grants, CLI prompt, gateway pending, cron policy; fails closed with nobody to ask)."""
     try:
-        from tools.approval import request_tool_approval
-        res = request_tool_approval(tool, reason, rule_key=rule_key)
+        res = _gate.ask(tool, rule_key, reason)
     except Exception as e:  # fail CLOSED: an approval-API change must never mean "run unapproved"
         logger.warning("hermes-remote-hands: approval gate unavailable (%s); refusing", e)
         return json.dumps({"error": f"approval gate unavailable ({e}); refusing to act on the Mac"})
@@ -407,7 +467,7 @@ def _offline() -> str:
 
 # ── handlers ────────────────────────────────────────────────────────────────
 
-def _command_gate(tool: str, command: str, cwd: str = "") -> Optional[str]:
+def _command_gate(tool: str, command: str, cwd: str = "", job: str = "") -> Optional[str]:
     """Guard + approval for running *command* (optionally in absolute *cwd*) on the Mac. None when allowed.
     1) Hardline blocks + dangerous patterns (rm -rf, curl|sh, …): the terminal tool's own guard.
     2) Mac approval. Sensitive commands (keychain, osascript, launchctl, network, ~/.ssh, shell rc files…) or a
@@ -417,19 +477,19 @@ def _command_gate(tool: str, command: str, cwd: str = "") -> Optional[str]:
         return err
     node = _node()
     where = f" (in {cwd})" if cwd else ""
+    run = f"Start background job {job} on" if job else "Run on"
     real_cwd = _resolve(cwd) if cwd else ""
-    if _SENSITIVE_CMD_RE.search(command) or (cwd and real_cwd and (_SENSITIVE_PATH_RE.search(cwd)
-                                                                   or _SENSITIVE_PATH_RE.search(real_cwd))):
-        key, reason = _once_key("mac_shell"), f"⚠ SENSITIVE command on {node['name']}{where}: {command}"
+    if _SENSITIVE_CMD_RE.search(command) or (cwd and real_cwd and _is_sensitive(cwd, real_cwd)):
+        key, reason = _once_key("mac_shell"), f"⚠ SENSITIVE: {run} {node['name']}{where}: {command}"
     elif cwd and not real_cwd:  # fail closed (single-use) without calling a harmless command sensitive
         key = _once_key("mac_shell")
         reason = (f"⚠ couldn't check the folder {cwd} (is python3 installed on the Mac?) — "
-                  f"Run on {node['name']}: {command}")
+                  f"{run} {node['name']}: {command}")
     elif node.get("shell_grants") == "per_session":
-        key, reason = "mac_shell", f"Run on {node['name']}{where}: {command}"
+        key, reason = "mac_shell", f"{run} {node['name']}{where}: {command}"
     else:
-        key = "mac_shell:" + hashlib.sha256(f"{cwd}\x00{command}".encode()).hexdigest()[:16]
-        reason = f"Run on {node['name']}{where}: {command}"
+        key = f"{tool}:" + _digest(job, cwd, command)
+        reason = f"{run} {node['name']}{where}: {command}"
     return _approve(tool, key, reason)
 
 
@@ -502,7 +562,8 @@ def mac_file(params: dict, **_kw) -> str:
         if len(data) > _MAX_WRITE:
             return json.dumps({"error": f"content is {len(data)} bytes; limit is {_MAX_WRITE}"})
         append = bool(params.get("append"))
-        err, real = _gate_path("mac_file", "Write", shown, f" ({len(data)} bytes{', append' if append else ''})")
+        err, real = _gate_path("mac_file", "Write", shown, f" ({len(data)} bytes{', append' if append else ''})",
+                               body=content)
         if err is not None:
             return err
         q = _q(real)
@@ -630,7 +691,8 @@ def mac_patch(params: dict, **_kw) -> str:
         if not _reachable():
             return _offline()
         shown = _expand(path)
-        err, real = _gate_path("mac_patch", "Write", shown, " (patch)")
+        err, real = _gate_path("mac_patch", "Write", shown, f" (patch{', every match' if replace_all else ''})",
+                               body=f"--- replace\n{old}\n+++ with\n{new}")
         if err is not None:
             return err
         q = _q(real)
@@ -727,8 +789,8 @@ def mac_search(params: dict, **_kw) -> str:
                 argv += ["-g", glob]
             argv += ["-e", pattern]
             cap = limit * (1 + 2 * ctx) + (limit if ctx else 0)
-        for g in _SEARCH_EXCLUDES:  # after the positive globs: later -g wins in ripgrep
-            argv += ["-g", g]
+        for g in _SEARCH_EXCLUDES:  # ripgrep applies --iglob after every -g and the last match wins; macOS ignores case
+            argv += ["--iglob", g]
         argv += ["--", real]
         remote = ("command -v rg >/dev/null || { echo 'ripgrep (rg) not installed: brew install ripgrep' >&2; exit 2; }; "
                   f"{' '.join(_q(a) for a in argv)} | head -n {cap + 1}; exit ${{pipestatus[1]}}")
@@ -808,14 +870,16 @@ def mac_process(params: dict, **_kw) -> str:
             if (err := _guard_command(text)) is not None:
                 return err
             n = _node()["name"]
+            press_enter = params.get("enter") is not False
+            then = " then press Enter" if press_enter else " (without Enter)"
             if _SENSITIVE_CMD_RE.search(text):
-                key, reason = _once_key("mac_process"), f"⚠ SENSITIVE input to job {name} on {n}: {text!r}"
-            else:
-                key = "mac_process:send:" + hashlib.sha256(f"{name}\x00{text}".encode()).hexdigest()[:16]
-                reason = f"Type into job {name} on {n}: {text!r}"
+                key, reason = _once_key("mac_process"), f"⚠ SENSITIVE input to job {name} on {n}: {text!r}{then}"
+            else:  # Enter is what runs the text, so typing it and running it are separate grants
+                key = "mac_process:send:" + _digest(name, str(press_enter), text)
+                reason = f"Type into job {name} on {n}: {text!r}{then}"
             if (err := _approve("mac_process", key, reason)) is not None:
                 return err
-            enter = "" if params.get("enter") is False else f"; {_TMUX} send-keys -t {qp} Enter"
+            enter = "" if not press_enter else f"; {_TMUX} send-keys -t {qp} Enter"
             code, _o, errout = _ssh(f"{_TMUX} send-keys -t {qp} -l -- {_q(text)}{enter}", timeout=30)
             return json.dumps({"ok": code == 0} if code == 0 else {"error": errout.strip() or "send failed"})
         # start
@@ -823,13 +887,16 @@ def mac_process(params: dict, **_kw) -> str:
         if not command:
             return json.dumps({"error": "command is required for start"})
         cwd = _expand(str(params.get("cwd") or "").strip() or "~")
-        if (err := _command_gate("mac_process", command, cwd)) is not None:
+        if (err := _command_gate("mac_process", command, cwd, job=name)) is not None:
             return err
-        inner = f"{{\n{command}\n}} 2>&1 | tee -a {log}; echo ${{pipestatus[1]}} > {status}"
+        # The folder is entered by the script, never by `tmux new-session -c`: tmux expands `#(command)` in that
+        # argument, and starts in home when the folder doesn't exist.
+        inner = f"{{ cd -- {_q(cwd)} && {{\n{command}\n}} }} 2>&1 | tee -a {log}; echo ${{pipestatus[1]}} > {status}"
         remote = (f"export TERM=xterm-256color; command -v tmux >/dev/null || {{ echo 'tmux not installed on the Mac: brew install tmux' >&2; exit 2; }}; "
                   f"{_TMUX} has-session -t {qs} 2>/dev/null && {{ echo 'job {name} is already running; stop it first' >&2; exit 3; }}; "
+                  f"[ -d {_q(cwd)} ] || {{ echo 'folder not found on the Mac' >&2; exit 4; }}; "
                   f"mkdir -p {_q(logd)} && rm -f {status} && printf '$ %s\\n' {_q(command)} > {log} && "
-                  f"{_TMUX} new-session -d -s {_q(sess)} -x 200 -y 50 -c {_q(cwd)} "
+                  f"{_TMUX} new-session -d -s {_q(sess)} -x 200 -y 50 "
                   f"/bin/zsh -lc {_q(inner)}")
         code, _o, errout = _ssh(remote, timeout=30)
         if code != 0:

@@ -7,6 +7,19 @@
   everything else before contacting the Mac; every input action always asks, whatever Hermes's action table says.
   Hermes versions before 1.1.0 don't have these actions. New offline tests.
 - `capture_after` now needs the same per-session OK as looking at the screen, since it returns a screenshot.
+- **Security:** long commands and texts are shown whole. Hermes shortens a plugin's approval text to 300-500 characters
+  on chat cards (10 rows in the CLI) while still offering Session and Always, so the end of a long command could go
+  unseen. Longer texts now use Hermes's command field, which is shown whole or offers only Deny. Hidden and
+  text-reordering characters are written out.
+- **Security:** `.git`, credential and startup-file checks compare names the way macOS does, so `.GIT/hooks`,
+  `~/library` or a ligature spelling no longer passes as an ordinary path; search excludes ignore case too.
+- **Security:** a `mac_process` job's folder is no longer handed to tmux, which ran `#(command)` found in it. A missing
+  folder is now an error instead of starting the job in home.
+- Prompts say more: whether Enter is pressed after text typed into a job, a job's name, the content of single-use writes
+  (startup files, `.git`, outside the project folders), the element for `set_value`, held keys and the mouse button.
+  Each of these that changes what happens is also its own grant, and grants use full SHA-256 digests.
+- Screen: a link that drops during an input is reported as "outcome unknown" instead of "did not land", and the tool
+  reconnects; a locked Mac or an empty window list is named. A drag needs coordinates (cua-driver has no element drag).
 
 ## 0.5.3 — 2026-11-12
 - Bypass guard: the control-socket check (`ssh … -S <socket>` / `ControlPath`) is now linear time. The old

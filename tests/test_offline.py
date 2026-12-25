@@ -342,7 +342,8 @@ def test_every_screen_action_asks_first():
         h = cu.make_handler(lambda: Path(os.environ["HERMES_HOME"]))
         for action in sorted(cu._INPUT):
             asked.clear(), sent.clear()
-            assert json.loads(h({"action": action, "text": "a", "keys": "a", "value": "a"}, session_id="s"))["ok"]
+            assert json.loads(h({"action": action, "text": "a", "keys": "a", "value": "a", "from_coordinate": [1, 1],
+                                 "to_coordinate": [2, 2]}, session_id="s"))["ok"]
             assert len(asked) == 1 and asked[0].startswith(f"mac_cua:{action}:background"), (action, asked)
             assert sent == [action]
         for action in sorted(cu._OBSERVE):
@@ -360,6 +361,149 @@ def test_every_screen_action_asks_first():
 
     known, _ = _with_fake_hermes(check)
     assert len(known) == 14
+
+
+def _asked_for(fn):
+    """[(rule_key, card)] the plugin asks for while fn() runs; approvals granted, nothing sent."""
+    asked, names = [], ("_approve", "_ssh", "_ssh_raw", "_reachable", "_guard_command")
+    saved = {n: getattr(m, n) for n in names}
+    m._approve = lambda tool, key, reason: asked.append((key, reason))
+    m._ssh, m._ssh_raw = (lambda *a, **k: (0, "", "")), (lambda *a, **k: (0, b"", ""))
+    m._reachable, m._guard_command = (lambda: True), (lambda c: None)
+    try:
+        fn()
+    finally:
+        for n, v in saved.items():
+            setattr(m, n, v)
+    return asked
+
+
+def test_other_spellings_of_protected_paths_ask_every_time():
+    # macOS opens all of these as .git / .config/gh / .ssh; 0.5.3 let a session grant cover them.
+    configure(**GOOD)
+    for path in ("~/Code/r/.git/hooks/pre-commit", "~/Code/r/.GIT/hooks/pre-commit", "~/Code/r/.g\u200cit/config"):
+        [(key, card)] = _asked_for(lambda: m.mac_file({"action": "write", "path": path, "content": "x"}))
+        assert ":once:" in key and ".git" in card, (path, key)
+    for path in ("~/.con\ufb01g/gh/hosts.yml", "~/.\u017fsh/id", "~/.SSH/id", "/.vol/1/2", "/.nofollow/etc/x"):
+        [(key, _)] = _asked_for(lambda: m.mac_file({"action": "read", "path": path}))
+        assert ":once:" in key, (path, key)
+        [(key, _)] = _asked_for(lambda: m.mac_shell({"command": "ls", "cwd": path}))
+        assert ":once:" in key, (path, key)
+    for path, want in (("~/Code/r/.github/x.yml", "mac_file:write"), ("~/Code/caf\u00e9/a.py", "mac_file:write")):
+        assert _asked_for(lambda: m.mac_file({"action": "write", "path": path, "content": "x"}))[0][0] == want, path
+
+
+def test_path_resolver_script():
+    # The script that runs on the Mac, on this machine's filesystem: links followed, missing tail kept, one line out.
+    import subprocess as sp
+    root = os.path.realpath(tempfile.mkdtemp(prefix="rh-real-"))
+    os.makedirs(f"{root}/a/.ssh")
+    os.symlink("a/.ssh", f"{root}/lnk")
+    os.symlink("a/none/x", f"{root}/dangling")
+    for path, want in (("lnk/id", "a/.ssh/id"), ("dangling", "a/none/x"), ("a", "a"), ("a/x\ny", None)):
+        out = sp.Popen([sys.executable, "-I", "-c", m._REALPATH_PY, f"{root}/{path}"],
+                       stdout=sp.PIPE).communicate()[0].decode()
+        assert out == (f"{root}/{want}\n" if want else "\n"), (path, out)
+
+
+def test_job_input_approval_says_whether_enter_is_pressed():
+    configure(**GOOD)
+    send = lambda **kw: _asked_for(lambda: m.mac_process({"action": "send", "name": "a", "input": "make x", **kw}))[0]
+    (typed, card1), (ran, card2) = send(enter=False), send()
+    assert typed != ran and "without Enter" in card1 and "then press Enter" in card2, (card1, card2)
+    assert send(enter=True)[0] == ran
+
+
+def test_screen_approval_matches_what_is_sent():
+    cu = _load("_rh_offline_cu_cards", "mac_cu.py")
+    ask = lambda **a: cu._approval("set_value", "set_value", a, "", "per_command")
+    assert len({ask(value=v, element=1)[0] for v in ("", 0, False)}) == 3
+    assert ask(value="x", element=1)[0] != ask(value="x", element=2)[0]
+    assert ask(value=0, element=4)[1] == 'On the Mac: set_value "0" on element 4 (background)'
+
+    def check(cu, asked, sent):
+        seen = []
+        sys.modules["tools.computer_use.tool"]._summarize_action = lambda action, args: seen.append(args) or action
+        h = cu.make_handler(lambda: Path(os.environ["HERMES_HOME"]))
+        drag = {"action": "drag", "from_coordinate": [1, 2], "to_coordinate": [3, 4]}
+        h({**drag, "path": [[0, 0], [9, 9]]}, session_id="s")
+        assert seen == [drag] and sent == ["drag"], seen
+        asked.clear()
+        assert "from_coordinate" in json.loads(h({"action": "drag", "from_element": 1, "to_element": 2}))["error"]
+        assert asked == [] and sent == ["drag"]
+
+    _with_fake_hermes(check)
+
+
+def test_long_approval_text_goes_in_the_protected_field():
+    # Hermes cuts a card's reason at 300-500 characters without saying so; its command field is shown whole or Deny-only.
+    calls = []
+    approval = types.ModuleType("tools.approval")
+    approval.request_tool_approval = lambda tool, reason, rule_key="": calls.append(("reason", reason, rule_key)) or {}
+    approval._run_approval_gate = lambda **k: calls.append(("command", k["display_target"], k["pattern_key"])) or {}
+    pkg = types.ModuleType("tools")
+    pkg.__path__, pkg.approval = [], approval
+    saved = {k: sys.modules.get(k) for k in ("tools", "tools.approval")}
+    sys.modules.update({"tools": pkg, "tools.approval": approval})
+    try:
+        long = "git status\n" + "echo checking\n" * 40 + "mv ~/Documents/taxes ~/.Trash/"
+        for text, field in (("Run on Mac: ls", "reason"), (long, "command"), ("a\nb\nc\nd\ne", "command"), ("&" * 60, "command")):
+            m._gate.ask("mac_shell", "k", text)
+            where, shown, key = calls.pop()
+            assert (where, shown) == (field, text) and key == ("k" if field == "reason" else "plugin_rule:k"), text[:20]
+        m._gate.ask("mac_shell", "k", "ls \u202egnp.sh\r\u200b caf\u00e9 \u0915\u094d\u200d\u0937")
+        assert calls.pop()[1] == "ls \\u202egnp.sh\\x0d\\u200b caf\u00e9 \u0915\u094d\u200d\u0937"
+        del approval._run_approval_gate
+        assert m._approve("mac_shell", "k", long) is not None  # a changed Hermes refuses, never runs unasked
+    finally:
+        for k, v in saved.items():
+            sys.modules.pop(k, None) if v is None else sys.modules.__setitem__(k, v)
+
+
+def test_job_folder_never_reaches_tmux_and_jobs_have_their_own_grant():
+    configure(**GOOD)
+    ran, real = [], m._ssh
+    cwd = "~/Code/#(touch pwned)"
+    m._reachable_saved, m._reachable = m._reachable, lambda: True
+    approve, guard = m._approve, m._guard_command
+    m._approve, m._guard_command = (lambda *a: None), (lambda c: None)
+    m._ssh = lambda c, **k: ran.append(c) or (0, "/Users/u/Code/x\n", "")
+    try:
+        m.mac_process({"action": "start", "name": "a", "command": "ls", "cwd": cwd})
+    finally:
+        m._ssh, m._approve, m._guard_command, m._reachable = real, approve, guard, m._reachable_saved
+    start = next(c for c in ran if "new-session" in c)
+    assert " -c " not in start.split("new-session", 1)[1].split("zsh", 1)[0], start
+    keys = [_asked_for(lambda: m.mac_shell({"command": "pnpm dev"}))[-1]]
+    keys += [_asked_for(lambda: m.mac_process({"action": "start", "name": n, "command": "pnpm dev"}))[-1] for n in "ab"]
+    assert len({k for k, _ in keys}) == 3 and "background job b" in keys[2][1], keys
+
+
+def test_single_use_write_prompts_show_the_content():
+    configure(**GOOD)
+    write = lambda path, text: _asked_for(lambda: m.mac_file({"action": "write", "path": path, "content": text}))
+    assert "evil-line" in write("~/.zshrc", "x\n" * 900 + "evil-line")[0][1]
+    assert write("~/.zshrc", "x" * 30_000) == []  # can't be reviewed: refused without asking
+    card = write("~/notes.txt", "x" * 30_000)[0][1]
+    assert "of 30000 characters shown" in card
+    assert "secret-text" not in write("~/Code/a.py", "secret-text")[0][1]
+
+
+def test_pointer_grants_separate_buttons_and_held_keys():
+    cu = _load("_rh_offline_cu_pointer", "mac_cu.py")
+    ask = lambda scope, **a: cu._approval(scope, scope, a, "", "per_command")
+    plain = ask("click", element=5)
+    held = ask("click", element=5, modifiers=["shift", "cmd"])
+    assert plain[0] == "mac_cua:click:background" and held[0] != plain[0] and "cmd+shift" in held[1], held
+    assert ask("drag", button="right")[0] != ask("drag")[0]
+    assert "#7" in ask("scroll", element=7)[1]
+
+    def check(cu, asked, sent):
+        h = cu.make_handler(lambda: Path(os.environ["HERMES_HOME"]))
+        h({"action": "click", "element": 1, "button": "right"}, session_id="s")
+        assert sent == ["right_click"] and asked == ["mac_cua:right_click:background"], (sent, asked)
+
+    _with_fake_hermes(check)
 
 
 if __name__ == "__main__":
