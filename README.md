@@ -78,10 +78,11 @@ server never grants it on the Mac.
   These write prompts show the new content: all of it for credential, startup, system and `.git` files (over 20,000
   characters is refused), the first 1,500 characters elsewhere.
 - **The card shows the whole text**, or offers only Deny. In the CLI, text too long for the panel is printed above it.
-  Hermes masks secrets on cards. Such a prompt says how many values are hidden and covers one call. It is refused
-  without asking if a hidden word could be more than a plain value: a secret containing spaces, mixed quotes or shell
-  characters, `KEY="$(command)"`, a private key block, or compact JSON with several secrets. Keep those in a file on
-  the Mac and run a script that reads it.
+  Hermes masks secrets on cards. Such a prompt says how many values are hidden and covers one call. It goes ahead only
+  if every hidden word can only be a value: `NAME=value` or `--option=value` without spaces, a URL, JSON in single
+  quotes, a quoted HTTP header, or a `key: value` / `key = value` line. Anything else that Hermes hides is refused
+  without asking, for example `--password value`, a key on its own, `KEY="$(command)"` or a private key block. Use one
+  of the forms above, or keep the secret in a file on the Mac and run a script that reads it.
 - **Reads outside your project folders** need their own per-session grant, separate from project reads.
 - **Looking at the screen** (capture / list apps & windows) needs one OK per session.
 - Hermes's terminal guards (hardline blocks, dangerous-pattern prompts) run on every `mac_shell` command.

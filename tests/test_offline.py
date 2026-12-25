@@ -371,7 +371,7 @@ def _asked_for(fn):
     """[(rule_key, card)] the plugin asks for while fn() runs; approvals granted, nothing sent."""
     asked, names = [], ("_approve", "_ssh", "_ssh_raw", "_reachable", "_guard_command")
     saved = {n: getattr(m, n) for n in names}
-    m._approve = lambda tool, key, reason: asked.append((key, reason))
+    m._approve = lambda tool, key, reason, c="": asked.append((key, reason + ("\n" + c if c else "")))
     m._ssh, m._ssh_raw = (lambda *a, **k: (0, "", "")), (lambda *a, **k: (0, b"", ""))
     m._reachable, m._guard_command = (lambda: True), (lambda c: None)
     try:
@@ -481,31 +481,53 @@ def test_approval_text_goes_in_the_field_hermes_never_cuts():
 
 
 def test_masked_text_is_announced_or_refused():
-    import re
-
-    def mask(t, force=False):  # like Hermes: keeps the ends of a long value, and the forced chat pass masks more
-        t = re.sub(r"(?s)<KEY>.*?</KEY>", "[KEY]", t)
-        t = re.sub(r"TOKEN=(\S{18,})", lambda k: f"TOKEN={k[1][:6]}...{k[1][-4:]}", t)
-        t = re.sub(r"TOKEN=(?!\S{6}\.\.\.)\S+", "TOKEN=***", t)
-        t = re.sub(r"PASS=\s+\w+", lambda k: k[0][:len(k[0].rstrip("abcdefghijklmnopqrstuvwxyz"))] + "***", t)
-        return re.sub(r"LOGIN=\S+", "LOGIN=***", t) if force else t
-
+    # Whatever Hermes masks, only words that can be nothing but data are accepted.
     def run(calls, _approval):
-        for text in ("echo <KEY>; mv ~/Documents ~/.Trash/; echo </KEY>", "echo <KEY>\nrm x\n</KEY>", "TOKEN=`rm${IFS}x` y",
-                     "TOKEN=$(/tmp/a/long/program.sh) y", "LOGIN=a;{rm,-rf,x} y", "TOKEN={rm,x} y", "TOKEN=x\\ny",
-                     "TOKEN=a'\"' b '; rm x'", "TOKEN=a' b 'rm x", "PASS= rm x", "PASS=\nrm x"):
-            assert "Refused without asking" in m._approve("mac_shell", "k", text) and not calls, text
-        for text, n in (("TOKEN=abc123 make", 1), ("TOKEN=a1 TOKEN=b2 make", 2), ("echo 'TOKEN=abc' >> .env", 1), ("TOKEN=$T make", 1),
-                        ('TOKEN="${T}" make', 1), ("LOGIN=bob make", 1), ("curl 'https://x/?a=1&TOKEN=abc&b=2'", 1)):
+        def hides(text, *secrets, content=""):
+            red = sys.modules["agent.redact"]
+            red.redact_approval_display = lambda t, force=False: _mask(t, secrets)
+            res = m._gate.ask("mac_shell", "k", "Run on Mac: " + text, content)
+            return calls.pop() if res["approved"] else None
+
+        def _mask(t, secrets):
+            for s in secrets:
+                t = t.replace(s, "***")
+            return t
+
+        for text, *secrets in (
+            ("exec -a --token rm -rf x", "rm"), ("exec -a --token 'r''m' -rf x", "'r''m'"), ("exec sk-now", "sk-now"), ("sk-now", "sk-now"),
+            ("PASS='rm$IFS-rf$IFS~' && eval $PASS", "rm$IFS-rf$IFS~"), ("TOKEN=`x` y", "`x`"), ("TOKEN=$(/tmp/x) y", "/tmp/x"),
+            ("LOGIN=a;{rm,-rf,x} y", "a;{rm,-rf,x}"), ("TOKEN={rm,x} y", "{rm,x}"), ("TOKEN=x\\ny", "x\\ny"), ("a 'b c d' e", "b c"),
+            ("x\nrm y", "\nrm"), ("PASS= rm x", "rm"), ("PASS=\nrm x", "rm"), ("token: rm x", "rm"), ("TOKEN=a\u00a0b", "a\u00a0b"),
+            ("TOKEN=a' b 'rm x", "a'"), ("exec -a \"password\": \"rm\" x", "rm"), ("TOKEN=a&&rm x", "a&&rm"),
+            ("sh -c '{ exec -a \"password\": \"rm\", }'", "rm"), ("echo <KEY> ; mv x y ; echo </KEY>", "<KEY> ; mv x y ; echo </KEY>"),
+            ("exec -a \"Token: rm x", "rm"), ("x\nsk-now:x y", "sk-now"), ("x\nsk-now=x y", "sk-now=x"), ("ftp://x/y z", "ftp:"),
+            ("'T=$(x):b' y", "$(x)"), ("\"T=`x`:b\" y", "`x`"), ("exec -a \\\ntoken: rm x", "rm"),
+            ("exec -a " + "x" * 199 + " token: rm x", "rm"), ("exec -a " + "x" * 400 + "\ttoken: rm x", "rm")):
+            assert hides(text, *secrets) is None, text
+        for n, text, *secrets in (
+            (1, "TOKEN=abc123 make", "abc123"), (2, "A=a1 B=b2 make", "a1", "b2"), (1, "echo 'TOKEN=abc' >> .env", "abc'"),
+            (1, "TOKEN=$T make", "$T"), (1, "export TOKEN=\"${T}\"; make", "${T}"), (1, "export TOKEN=abc; make", "abc;", "abc"), (1, "gh --token=abc x", "abc"), (1, "curl -u bob:abc x", "abc"),
+            (1, "curl 'https://x/?a=1&token=abc&b=2'", "abc"), (1, "git clone https://u:abc@x/y.git", "abc"), (1, "PASS=$((PASS+1)); x", "$((PASS+1))"),
+            (1, "curl -H \"Authorization: Bearer abc\" x", "abc"), (1, "curl -d '{\"u\":\"bob\",\"password\":\"abc\"}' x", "abc"),
+            (1, "curl -d '{\"u\": \"bob\", \"password\": \"abc\"}' x", "abc"), (2, "cat\ntoken: abc\npassword = \"def\"", "abc", "def")):
             keys = set()
             for _ in range(2):
-                assert m._approve("mac_shell", "k", text) is None, text
-                k = calls.pop()
+                k = hides(text, *secrets)
+                assert k and f"{n} hidden value" in k["description"] and "***" in k["display_target"], text
                 keys.add(k["pattern_key"])
-                assert f"{n} hidden value" in k["description"] and mask(mask(k["display_target"]), True) == k["display_target"]
             assert len(keys) == 2 and all(":once:" in x for x in keys)
+        k = hides("Write /tmp/x", "abc d", content="see abc d")  # plain file content: announced only
+        assert "parts of the content" in k["description"] and k["display_target"].endswith("see ***")
+        assert hides("Write /tmp/sk-now", "sk-now", content="x") is None
 
-    _fake_gate(run, redact=mask)
+        red = sys.modules["agent.redact"]  # the forced second pass of chat cards counts too
+        red.redact_approval_display = lambda t, force=False: t.replace("`x`", "***") if force else t
+        assert not m._gate.ask("mac_shell", "k", "LOGIN=`x` y")["approved"]
+        red.redact_approval_display = lambda t, force=False: t + "*"  # never settles
+        assert not m._gate.ask("mac_shell", "k", "ls")["approved"] and not calls
+
+    _fake_gate(run)
 
 
 def test_cli_prints_text_its_panel_may_cut():

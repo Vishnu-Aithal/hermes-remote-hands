@@ -33,7 +33,7 @@ m._CTX = _Ctx()
 PROJECTS = m._node().get("projects_dir") or sys.exit("set projects_dir first")
 
 GATES: list[tuple[str, str, str]] = []
-m._approve = lambda tool, key, reason: GATES.append((tool, key, reason)) or None
+m._approve = lambda tool, key, reason, content="": GATES.append((tool, key, reason + content)) or None
 
 
 def call(fn, **p):

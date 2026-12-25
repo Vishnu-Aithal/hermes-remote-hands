@@ -418,12 +418,14 @@ def _gate_path(tool: str, verb: str, shown: str, detail: str = "", *,
                                             f"location ({why}) needs its full content approved (limit {cap}). Make a "
                                             "smaller change.", "path": shown}), ""
             body = f"{body[:cap]}\n… (first {cap} of {len(body)} characters shown)"
-        detail += f"\n{body}" if body else ""
+        if in_full and body:  # it can run later, so what is masked in it matters as much as in a command
+            detail, body = f"{detail}\n{body}", ""
     else:
+        body = ""
         key = f"mac_file:{verb.lower()}" + ("" if inside else ":outside")
         tag = "" if inside else "(outside project folders) "
     via = f" → {real}" if real and real != shown else ""
-    err = _approve(tool, key, f"{tag}{verb} on {_node()['name']}: {shown}{via}{detail}")
+    err = _approve(tool, key, f"{tag}{verb} on {_node()['name']}: {shown}{via}{detail}", body)
     return err, (real or shown)
 
 
@@ -439,11 +441,11 @@ def _once_key(kind: str) -> str:
 
 # ── approvals ───────────────────────────────────────────────────────────────
 
-def _approve(tool: str, rule_key: str, reason: str) -> Optional[str]:
+def _approve(tool: str, rule_key: str, reason: str, content: str = "") -> Optional[str]:
     """None when approved, else a JSON error. Public plugin entry point into Hermes's shared human gate
     (session/permanent grants, CLI prompt, gateway pending, cron policy; fails closed with nobody to ask)."""
     try:
-        res = _gate.ask(tool, rule_key, reason)
+        res = _gate.ask(tool, rule_key, reason, content)
     except Exception as e:  # fail CLOSED: an approval-API change must never mean "run unapproved"
         logger.warning("hermes-remote-hands: approval gate unavailable (%s); refusing", e)
         return json.dumps({"error": f"approval gate unavailable ({e}); refusing to act on the Mac"})
