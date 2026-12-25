@@ -26,6 +26,7 @@ import hashlib
 import importlib.util
 import json
 import logging
+import re
 import threading
 import time
 from pathlib import Path
@@ -239,8 +240,8 @@ def _approval(action: str, scope: str, args: dict[str, Any], summary: str, grant
         payload = "" if raw is None else str(raw)  # 0 and False are real values: show and key them as sent
         target = f" on element {args.get('element')}" if scope == "set_value" else ""
         digest = hashlib.sha256((payload + "\x00" + target).encode("utf-8", "surrogatepass")).hexdigest()
-        shown = json.dumps(payload, ensure_ascii=False)
-        return f"mac_cua:{scope}:{mode}:{digest}", f"On {name}: {scope} {shown}{target} ({mode})"
+        breaks = "; a line break in the text may act as Return" if scope == "type" and re.search(r"[\r\n]", payload) else ""
+        return f"mac_cua:{scope}:{mode}:{digest}", f"On {name}: {scope}{target} ({mode}){breaks}{_gate.quoted(payload)}"
     key = f"mac_cua:{scope}:{mode}"
     if scope in _POINTER:  # Hermes's summary leaves these out; an unusual button or a held key is its own grant
         button, held = str(args.get("button") or "left"), args.get("modifiers")
@@ -293,7 +294,7 @@ def make_handler(hermes_home_fn):
         if action == "scroll" and args.get("amount") is not None:
             try:
                 args["amount"] = max(1, min(50, int(args["amount"])))  # the range Hermes sends, so the card is right
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return json.dumps({"error": "amount must be a number from 1 to 50; nothing was sent to the Mac"})
         if action == "wait" and not args.get("capture_after"):  # nothing to do on the Mac, so don't connect to it
             try:

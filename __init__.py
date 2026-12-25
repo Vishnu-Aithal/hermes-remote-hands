@@ -874,14 +874,15 @@ def mac_process(params: dict, **_kw) -> str:
                 return err
             n = _node()["name"]
             press_enter = params.get("enter") is not False
-            then = " then press Enter" if press_enter else " (without Enter)"
+            then = ", then press Enter" if press_enter else " (without Enter)"
             if "\n" in text or "\r" in text:
                 then += "; every line break in the text also acts as Enter"
+            then += _gate.quoted(text)
             if _SENSITIVE_CMD_RE.search(text):
-                key, reason = _once_key("mac_process"), f"⚠ SENSITIVE input to job {name} on {n}: {text!r}{then}"
+                key, reason = _once_key("mac_process"), f"⚠ SENSITIVE input to job {name} on {n}{then}"
             else:  # Enter is what runs the text, so typing it and running it are separate grants
                 key = "mac_process:send:" + _digest(name, str(press_enter), text)
-                reason = f"Type into job {name} on {n}: {text!r}{then}"
+                reason = f"Type into job {name} on {n}{then}"
             if (err := _approve("mac_process", key, reason)) is not None:
                 return err
             enter = "" if not press_enter else f"; {_TMUX} send-keys -t {qp} Enter"

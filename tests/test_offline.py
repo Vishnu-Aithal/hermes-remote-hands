@@ -300,7 +300,7 @@ def _with_fake_hermes(fn):
     approval._run_approval_gate = lambda **k: approve("", k["display_target"], k["pattern_key"].removeprefix("plugin_rule:"))
     agent, red = types.ModuleType("agent"), types.ModuleType("agent.redact")
     agent.__path__, agent.redact = [], red
-    red.sanitize_command_for_display = red.redact_approval_display = lambda t: t
+    red.sanitize_command_for_display = red.redact_approval_display = lambda t, force=False: t
     fakes = {"tools": pkg, "tools.computer_use": sub, "tools.computer_use.tool": tool,
              "tools.computer_use.schema": schema, "tools.approval": approval, "agent": agent, "agent.redact": red}
     saved = {k: sys.modules.get(k) for k in fakes}
@@ -432,7 +432,7 @@ def test_screen_approval_matches_what_is_sent():
     ask = lambda **a: cu._approval("set_value", "set_value", a, "", "per_command")
     assert len({ask(value=v, element=1)[0] for v in ("", 0, False)}) == 3
     assert ask(value="x", element=1)[0] != ask(value="x", element=2)[0]
-    assert ask(value=0, element=4)[1] == 'On the Mac: set_value "0" on element 4 (background)'
+    assert ask(value=0, element=4)[1] == 'On the Mac: set_value on element 4 (background):\n0'
 
     def check(cu, asked, sent):
         seen = []
@@ -448,7 +448,7 @@ def test_screen_approval_matches_what_is_sent():
     _with_fake_hermes(check)
 
 
-def _fake_gate(run, callback=None, redact=lambda t: t):
+def _fake_gate(run, callback=None, redact=lambda t, force=False: t):
     """run(calls) with stand-ins for Hermes's gate; calls collects what the gate is given."""
     calls = []
     approval, red, pkg, agent = (types.ModuleType(n) for n in ("tools.approval", "agent.redact", "tools", "agent"))
@@ -482,17 +482,28 @@ def test_approval_text_goes_in_the_field_hermes_never_cuts():
 
 def test_masked_text_is_announced_or_refused():
     import re
-    mask = lambda t: re.sub(r"(?s)<KEY>.*?</KEY>", "[KEY]", re.sub(r"TOKEN=(\"[^\"]*\"|\S+)", "TOKEN=***", t))
+
+    def mask(t, force=False):  # like Hermes: keeps the ends of a long value, and the forced chat pass masks more
+        t = re.sub(r"(?s)<KEY>.*?</KEY>", "[KEY]", t)
+        t = re.sub(r"TOKEN=(\S{18,})", lambda k: f"TOKEN={k[1][:6]}...{k[1][-4:]}", t)
+        t = re.sub(r"TOKEN=(?!\S{6}\.\.\.)\S+", "TOKEN=***", t)
+        t = re.sub(r"PASS=\s+\w+", lambda k: k[0][:len(k[0].rstrip("abcdefghijklmnopqrstuvwxyz"))] + "***", t)
+        return re.sub(r"LOGIN=\S+", "LOGIN=***", t) if force else t
 
     def run(calls, _approval):
         for text in ("echo <KEY>; mv ~/Documents ~/.Trash/; echo </KEY>", "echo <KEY>\nrm x\n</KEY>", "TOKEN=`rm${IFS}x` y",
-                     "TOKEN=\"a; rm x\" y", "TOKEN=abc; echo <KEY>x</KEY>"):
-            assert "masks part" in m._approve("mac_shell", "k", text) and not calls, text
-        for _ in range(2):
-            assert m._approve("mac_shell", "k", "TOKEN=abc123 make") is None
-        first, second = calls
-        assert m._approve("mac_shell", "k", "TOKEN=${CI_TOKEN} make") is None and "11 characters" in calls.pop()["description"]
-        assert ":once:" in first["pattern_key"] != second["pattern_key"] and "6 characters are hidden" in first["description"]
+                     "TOKEN=$(/tmp/a/long/program.sh) y", "LOGIN=a;{rm,-rf,x} y", "TOKEN={rm,x} y", "TOKEN=x\\ny",
+                     "TOKEN=a'\"' b '; rm x'", "TOKEN=a' b 'rm x", "PASS= rm x", "PASS=\nrm x"):
+            assert "Refused without asking" in m._approve("mac_shell", "k", text) and not calls, text
+        for text, n in (("TOKEN=abc123 make", 1), ("TOKEN=a1 TOKEN=b2 make", 2), ("echo 'TOKEN=abc' >> .env", 1), ("TOKEN=$T make", 1),
+                        ('TOKEN="${T}" make', 1), ("LOGIN=bob make", 1), ("curl 'https://x/?a=1&TOKEN=abc&b=2'", 1)):
+            keys = set()
+            for _ in range(2):
+                assert m._approve("mac_shell", "k", text) is None, text
+                k = calls.pop()
+                keys.add(k["pattern_key"])
+                assert f"{n} hidden value" in k["description"] and mask(mask(k["display_target"]), True) == k["display_target"]
+            assert len(keys) == 2 and all(":once:" in x for x in keys)
 
     _fake_gate(run, redact=mask)
 
