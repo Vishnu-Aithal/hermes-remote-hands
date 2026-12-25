@@ -509,7 +509,10 @@ def test_masked_text_is_announced_or_refused():
             ("curl 'X-Key: a';evil", "a';evil", "a'"), ("echo '{\"k\":a;evil}' | " "sh", "a;evil"), ("echo '{ \"evil\"; }' | " "sh", "evil"),
             ("X=/../bin/sh; a-b=$X y", "$X"), ("TOKEN=x&PATH=. ls", "x&PATH=."), ("' 'https://x/?token=a&PATH=. ls' '", "a&PATH=."),
             ("nohup \\\n A=/bin/sh x", "/bin/sh"), ("curl x \"$(y)\" 'X-Key: a/b'", "a/b"), ("sh <<E\nA=/bin/sh x\nE", "/bin/sh"),
-            ("\"# K=a/../evil '\" x", "a/../evil"), ("x\"\nKey: /../evil \"", "/../evil"), ("token: rm x", "rm"), ("RESTIC_PASSWORD_COMMAND=/bin/x restic", "/bin/x"), ("git -c credential.helper=x y", "x y", "x"),
+            ("\"# K=a/../evil '\" x", "a/../evil"), ("x\"\nKey: /../evil \"", "/../evil"), ("token: rm x", "rm"), ("perl -e '@API_TOKEN=qx-evil-;'", "qx-evil-"), ("perl -e 'x; API_TOKEN=qx:evil+x: ;'", "qx:evil+x:"),
+            ("perl -e API_TOKEN=qx-evil-", "evil"), ("ruby -e 'API_TOKEN=%x-evil- ;'", "%x-evil-"), ("git -c alias.password=evil password", "evil"),
+            ("GIT_CONFIG_KEY_0=evil git", "evil"), ("x GIT_CONFIG_KEY_0=evil", "evil"), ("gh --token=a-b", "a-b"), ("perl -e 'a://u:qx-evil-@h/p'", "qx-evil-"),
+            ("RESTIC_PASSWORD_COMMAND=/bin/x restic", "/bin/x"), ("git -c credential.helper=x y", "x y", "x"),
             ("git -c credential.helper=evil y", "evil"), ("PASSWORD_FILE=evil y", "evil"), ("SUDO_ASKPASS=evil y", "evil"),
             ("curl -u bob:abc x", "abc"), ("+1555;evil;1234 x", "5;evil;1"), ("wget --use-askpass 'X-Key: a/b' x", "a/b"), ("curl -o 'X-Key: a/b' x", "a/b"),
             ("curl -K 'X-Key: ab' x", "ab"), ("curl 'X-Key: ab' x", "ab"), ("x -H 'X-Key: ab' x", "ab"), ("curl; -H 'X-Key: ab'", "ab"), ("nohup >| curl 'X-Key: a/b' x", "a/b"), ("nohup >| A=/b/sh x", "/b/sh"),
@@ -522,7 +525,7 @@ def test_masked_text_is_announced_or_refused():
         for n, text, *secrets in (
             (1, "TOKEN=abc123 make", "abc123"), (2, "API_KEY=a1 DB_PASSWORD2=b2 make", "a1", "b2"), (1, "echo 'TOKEN=abc' >> .env", "abc'"),
             (1, "TOKEN=$T make", "$T"), (1, "export TOKEN=\"${T}\"; make", "${T}"), (1, "export TOKEN=abc; make", "abc;", "abc"), (1, "gh --token=abc x", "abc"), (1, "KEY=a/b/c= make", "a/b/c="), (1, "export KEY=a/b; make", "a/b"),
-            (1, "curl -H 'X-Key: a/b' x", "a/b"), (1, "x && curl -H \"Authorization: Bearer $T\" x", "$T"), (1, "x '+15551234567', y", "5123"), (1, "echo Call +15551234567.", "5123"),
+            (1, "curl -H 'X-Key: a/b' x", "a/b"), (1, "x && curl -H \"Authorization: Bearer $T\" x", "$T"), (1, "API_KEY=sk-a.b/c+d= make", "sk-a.b/c+d="), (1, "DATABASE_URL=postgres://u:a-b@h/d make", "a-b"), (1, "x '+15551234567', y", "5123"), (1, "echo Call +15551234567.", "5123"),
             (1, "curl 'https://x/?a=1&token=abc&b=2'", "abc"), (1, "git clone https://u:abc@x/y.git", "abc"), (1, "PASS=$((PASS+1)); x", "$((PASS+1))"),
             (1, "curl -H \"Authorization: Bearer abc\" x", "abc"), (1, "curl -d '{\"u\":\"bob\",\"password\":\"abc\"}' x", "abc"),
             (1, "curl -d '{\"u\": \"bob\", \"password\": \"a/b!\"}' x", "a/b!"), (1, "curl 'https://x/?a=1&TOKEN=abc'; x", "abc")):

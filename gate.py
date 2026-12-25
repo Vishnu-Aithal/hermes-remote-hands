@@ -29,9 +29,11 @@ _VAR = r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"  # or exactly one variable
 _VALUE = rf"""(?:{_V}*|{_VAR}|"(?:{_V}*|{_VAR})"|'{_V}*'|\$\(\(\w+[+\-]\d+\)\))"""
 _WORD_RE = re.compile(rf"(?:{_V}|&[A-Za-z_]\w*=)*;?", re.ASCII)
 _NAME_RE = re.compile(r"[A-Za-z_][\w.\-]{0,99}[=:]", re.ASCII)
-# Names whose value is a secret. Others that Hermes masks can hold a command (RESTIC_PASSWORD_COMMAND, credential.helper).
-_SECRET_NAME_RE = re.compile(r"[\w.\-]*(?:token|key|secret|password|passwd|passphrase|(?<!ask)pass|pwd|auth|credential|cookie"
-                             r"|jwt|(?:key|client)_?id)s?(?:_?\d+)?", re.ASCII | re.IGNORECASE)
+# Names whose value is a secret. Others that Hermes masks can hold a command (RESTIC_PASSWORD_COMMAND, alias.password).
+_SECRET = r"(?:token|key|secret|password|passwd|passphrase|(?<!ask)pass|pwd|auth|credential|cookie|jwt|(?:key|client)_?id)s?(?:_?\d+)?"
+_SECRET_VAR_RE = re.compile(rf"(?!git_config_)\w*(?:{_SECRET}|url|uri|dsn)", re.ASCII | re.IGNORECASE)
+_NAMED_WORD_RE = re.compile(rf"-{{0,2}}(?!git_config_)(?=[a-z_])[\w\-]*{_SECRET}[=:]\w*;?", re.ASCII | re.IGNORECASE)
+_URL_START_RE = re.compile(r"(?:[A-Za-z_]\w*=)?[a-z][a-z0-9+.\-]*://", re.ASCII)
 _ASSIGN_RE = re.compile(rf"[A-Za-z_]\w*={_VALUE};?", re.ASCII)
 _KNOWN_DOLLAR_RE = re.compile(rf"\$\(\(\w+[+\-]\d+\)\)|{_VAR}|\$(?![\w({{\['\"])", re.ASCII)
 _CURL_DATA = {"-H", "--header", "-d", "--data", "--data-raw", "--data-binary", "--json"}  # curl only sends what follows
@@ -130,19 +132,21 @@ def _only_data(word: str, shown: str, place: Optional[_Place], last: bool) -> bo
     if re.search(r"\+\d+$", before, re.ASCII) and re.fullmatch(r"\d+", hidden, re.ASCII):  # the middle of a phone number
         return True
     if (place and place.assigning and not place.quoted and _ASSIGN_RE.fullmatch(word) and "=" in before
-            and _SECRET_NAME_RE.fullmatch(word[:word.index("=")])):
+            and _SECRET_VAR_RE.fullmatch(word[:word.index("=")])):
         return True
+    # Anywhere else the word may be part of a script in any language, so what is hidden can only be one plain name: no
+    # separator, path, operator or quote-like delimiter (perl's `qx-…-`). What it is for has to be visible.
+    if not re.fullmatch(r"\w*[\"']?;?", hidden, re.ASCII):
+        return False
     marks = [c for c in word if c in "\"'"]
     bare = word if len(marks) > 2 or len(set(marks)) > 1 else re.sub("[\"']", "", word)
+    if _NAMED_WORD_RE.fullmatch(bare) and re.search("[=:]", before):
+        return True
     whole = place and not place.quoted and len(marks) == 2 and word[0] == marks[0] == word.rstrip(";")[-1]
-    if "/" in hidden or "&" in word and not whole or not _WORD_RE.fullmatch(bare):
+    if "&" in word and not whole or not _WORD_RE.fullmatch(bare) or not _URL_START_RE.match(before.lstrip("\"'")):
         return False
-    # Whatever surrounds the word, even looked up as a program its file name shows: `TOKEN=…`, `https://user:…`, or what
-    # follows `https://…@host/`. Without a `/` the hidden part can't lead to another file.
-    names = _NAME_RE.findall(before.rpartition("/")[2])
-    return bool(names and ("://" in before or _SECRET_NAME_RE.fullmatch(names[-1][:-1]))
-                or re.fullmatch(r"[\"']?[a-z][a-z0-9+.\-]*://", before)
-                and re.match(r"[\w.\-]*@[\w.\-]+(?::\d+)?/.*\w", after, re.ASCII))
+    return bool(_NAME_RE.search(before.rpartition("/")[2])  # even as a program, its file name shows: `https://user:…`
+                or re.match(r"[\w.\-]*@[\w.\-]+(?::\d+)?/.*\w", after, re.ASCII))
 
 
 def _hidden_values(plain: str, shown: str, shell: bool) -> Optional[int]:
@@ -226,9 +230,8 @@ def ask(tool: str, rule_key: str, text: str, command: str = "", content: str = "
             "Refused without asking: Hermes hides part of this text as a secret on approval cards, and the hidden part "
             "might be more than a value, so the user could not check what would run. Nothing was done. The README "
             "(Approvals) lists what is accepted. Simplest: put the secret in a file on the Mac and run a script that "
-            "reads it, or write it in front of a mac_shell command as NAME=value, where NAME ends in TOKEN, KEY, SECRET "
-            "or PASSWORD and the value has only ASCII letters, digits and _-.+/=:@%,~?#^*. Or ask the user to do this "
-            "step.")}
+            "reads it, or start the mac_shell command with NAME=value, where NAME ends in TOKEN, KEY, SECRET or PASSWORD "
+            "and the value has only ASCII letters, digits and _-.+/=:@%,~?#^*. Or ask the user to do this step.")}
     note = ""
     if notes:
         rule_key = f"{rule_key}:once:{os.urandom(8).hex()}"

@@ -80,27 +80,26 @@ server never grants it on the Mac.
 - **The card shows the whole text**, or offers only Deny. In the CLI, text too long for the panel is printed above it.
   More than 100,000 characters is refused.
 - **Secrets on the card:** Hermes masks them. The prompt then says how many values are hidden and covers one call. It
-  goes ahead only if you can see what each hidden value is for:
-  - anywhere, if the hidden part has no `/`:
-    - `NAME=value`, `NAME:value` or `--name=value`, where the name ends like a secret: `token`, `key`, `secret`,
-      `password`, `passwd`, `passphrase`, `pass`, `pwd`, `auth`, `credential`, `cookie`, `jwt`, `key_id` or `client_id`
-      (any case, also with an `s` or a number after it);
-    - a login or a value in a URL (`https://user:value@host`, `?name=value`);
-  - in `mac_shell` and job commands, before any redirection, `$(…)`, brackets or comment:
-    - such a `NAME=value` in front of a command or after `export`, also with `/`, or with one whole `$NAME` or
-      `$((NAME+1))` as the value;
-    - for `curl`, a quoted `"Header: value"` or `'{"key": "value"}'` right after `-H`, `--header`, `-d`, `--data`,
-      `--data-raw`, `--data-binary` or `--json` (in a header, `Bearer`, `Basic` or `Token` before the value and one
-      whole `$NAME` are fine);
-    - a quoted URL with `&` in it;
-  - a phone number such as `+15551234567`, of which only middle digits are hidden.
+  goes ahead only if you can see what each hidden value is for, in one of these forms:
+  - **In front of a command:** `NAME=value command` or `export NAME=value` in `mac_shell` and job commands, before any
+    redirection, `$(…)`, brackets or comment. The name has to end like a secret or an address: `token`, `key`, `secret`,
+    `password`, `passwd`, `passphrase`, `pass`, `pwd`, `auth`, `credential`, `cookie`, `jwt`, `key_id`, `client_id`,
+    `url`, `uri` or `dsn` (any case; all but the last three also with an `s` or a number after them). The value has only
+    ASCII letters, digits and `_-.+/=:@%,~?#^*`, or is one whole `$NAME` or `$((NAME+1))`.
+  - **Sent by `curl`** (same place): a quoted `"Header: value"` or `'{"key": "value"}'` right after `-H`, `--header`,
+    `-d`, `--data`, `--data-raw`, `--data-binary` or `--json`. No spaces in the hidden value.
+  - **Anywhere else**, also in typed text and files: `NAME=value`, `NAME:value` or `--name=value` with such a name (no
+    dots in it, and not `url`, `uri` or `dsn`), or a login or value in a URL (`https://user:value@host`,
+    `?name=value`), if the hidden value has only ASCII letters, digits and `_`.
+  - **A phone number** such as `+15551234567`, of which only middle digits are hidden.
 
-  Except in that JSON and the cases above, a hidden value has only ASCII letters, digits and `_-.+/=:@%,~?#^*`; it never
-  has spaces. Anything else is refused without asking, e.g. `--password value`, a key on its own, a `key: value` line,
-  `KEY="$(command)"`, a private key block, or a setting that can hold a command, like `RESTIC_PASSWORD_COMMAND=value`.
-  Then keep the secret in a file on the Mac and run a script that reads it. File content written outside startup,
-  credential, system and `.git` locations is not refused for this; the prompt says that parts of it are hidden. You
-  can't see a hidden value, so choose Deny if the program named on the card might treat it as more than a secret.
+  Anything else is refused without asking, e.g. `--token=` or `docker run -e API_KEY=` with a value that has a `-` in it,
+  `--password value`, a key on its own, a `key: value` line, `KEY="$(command)"`, a private key block, or a setting that
+  can hold a command, like `RESTIC_PASSWORD_COMMAND=value`. Often the first form works instead:
+  `API_KEY=value docker run -e API_KEY …`. Otherwise keep the secret in a file on the Mac and run a script that reads
+  it. File content written outside startup, credential, system and `.git` locations is not refused for this; the prompt
+  says that parts of it are hidden. You can't see a hidden value, so choose Deny if the program named on the card might
+  treat it as more than a secret.
 - **Reads outside your project folders** need their own per-session grant, separate from project reads.
 - **Looking at the screen** (capture / list apps & windows) needs one OK per session.
 - Hermes's terminal guards (hardline blocks, dangerous-pattern prompts) run on every `mac_shell` command.
