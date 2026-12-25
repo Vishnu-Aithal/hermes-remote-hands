@@ -27,6 +27,7 @@ import importlib.util
 import json
 import logging
 import threading
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -281,8 +282,26 @@ def make_handler(hermes_home_fn):
         action = str(args.get("action") or "").strip().lower()
         if not action:
             return json.dumps({"error": "missing `action`"})
-        if action == "click" and args.get("button") in ("right", "middle"):  # same input, so the same grant
-            action = f"{args['button']}_click"
+        if args.get("button") is not None:  # Hermes lowercases it later: settle it before the approval is worded
+            args["button"] = str(args["button"]).strip().lower() or "left"
+            if args["button"] not in ("left", "right", "middle"):
+                return json.dumps({"error": "button must be left, right or middle; nothing was sent to the Mac"})
+            if action == "click" and args["button"] != "left":  # same input as right_click, so the same grant
+                action = f"{args['button']}_click"
+        if args.get("delivery_mode") not in (None, "", "background", "foreground"):
+            return json.dumps({"error": "delivery_mode must be background or foreground; nothing was sent to the Mac"})
+        if action == "scroll" and args.get("amount") is not None:
+            try:
+                args["amount"] = max(1, min(50, int(args["amount"])))  # the range Hermes sends, so the card is right
+            except (TypeError, ValueError):
+                return json.dumps({"error": "amount must be a number from 1 to 50; nothing was sent to the Mac"})
+        if action == "wait" and not args.get("capture_after"):  # nothing to do on the Mac, so don't connect to it
+            try:
+                slept = max(0.0, min(float(args.get("seconds", 1.0)), 30.0))
+            except (TypeError, ValueError):
+                return json.dumps({"error": "seconds must be a number from 0 to 30"})
+            time.sleep(slept)
+            return json.dumps({"ok": True, "action": "wait", "message": f"waited {slept:.2f}s"})
         if action not in _SUPPORTED:
             return json.dumps({"error": f"`{action}` is not supported by mac_computer_use; nothing was sent to the Mac",
                                "hint": "Send one action per call. Supported: " + ", ".join(sorted(_SUPPORTED))})

@@ -296,9 +296,13 @@ def _with_fake_hermes(fn):
         "capture_after": {"type": "boolean", "description": "(run_steps: after the last step)"}}}}
     pkg, sub, approval = (types.ModuleType(n) for n in ("tools", "tools.computer_use", "tools.approval"))
     pkg.__path__, sub.__path__, sub.tool, sub.schema = [], [], tool, schema
-    approval.request_tool_approval = approve
+    approval._resolve_cli_approval_callback = lambda cb=None: None
+    approval._run_approval_gate = lambda **k: approve("", k["display_target"], k["pattern_key"].removeprefix("plugin_rule:"))
+    agent, red = types.ModuleType("agent"), types.ModuleType("agent.redact")
+    agent.__path__, agent.redact = [], red
+    red.sanitize_command_for_display = red.redact_approval_display = lambda t: t
     fakes = {"tools": pkg, "tools.computer_use": sub, "tools.computer_use.tool": tool,
-             "tools.computer_use.schema": schema, "tools.approval": approval}
+             "tools.computer_use.schema": schema, "tools.approval": approval, "agent": agent, "agent.redact": red}
     saved = {k: sys.modules.get(k) for k in fakes}
     sys.modules.update(fakes)
     try:
@@ -356,7 +360,7 @@ def test_every_screen_action_asks_first():
         assert asked == ["mac_cua:observe:background", "mac_cua:click:foreground"], asked
         # A denial sends nothing.
         sent.clear()
-        sys.modules["tools.approval"].request_tool_approval = lambda *a, **k: {"approved": False, "message": "no"}
+        sys.modules["tools.approval"]._run_approval_gate = lambda **k: {"approved": False, "message": "no"}
         assert json.loads(h({"action": "type", "text": "a"}, session_id="s"))["error"] == "no" and sent == []
 
     known, _ = _with_fake_hermes(check)
@@ -412,6 +416,15 @@ def test_job_input_approval_says_whether_enter_is_pressed():
     (typed, card1), (ran, card2) = send(enter=False), send()
     assert typed != ran and "without Enter" in card1 and "then press Enter" in card2, (card1, card2)
     assert send(enter=True)[0] == ran
+    assert "acts as Enter" in send(input="make x\n", enter=False)[1] and "acts as Enter" not in card1
+    sent, real = [], m._ssh
+    try:
+        for text in ("SELECT 1;", "a;b"):
+            _asked_for(lambda: (setattr(m, "_ssh", lambda c, **k: sent.append(c) or (0, "", "")),
+                                m.mac_process({"action": "send", "name": "a", "input": text})))
+    finally:
+        m._ssh = real
+    assert "'SELECT 1\\;'" in sent[0] and "'a;b'" in sent[1], sent
 
 
 def test_screen_approval_matches_what_is_sent():
@@ -435,26 +448,123 @@ def test_screen_approval_matches_what_is_sent():
     _with_fake_hermes(check)
 
 
-def test_long_approval_text_goes_in_the_protected_field():
-    # Hermes cuts a card's reason at 300-500 characters without saying so; its command field is shown whole or Deny-only.
+def _fake_gate(run, callback=None, redact=lambda t: t):
+    """run(calls) with stand-ins for Hermes's gate; calls collects what the gate is given."""
     calls = []
-    approval = types.ModuleType("tools.approval")
-    approval.request_tool_approval = lambda tool, reason, rule_key="": calls.append(("reason", reason, rule_key)) or {}
-    approval._run_approval_gate = lambda **k: calls.append(("command", k["display_target"], k["pattern_key"])) or {}
-    pkg = types.ModuleType("tools")
-    pkg.__path__, pkg.approval = [], approval
-    saved = {k: sys.modules.get(k) for k in ("tools", "tools.approval")}
-    sys.modules.update({"tools": pkg, "tools.approval": approval})
+    approval, red, pkg, agent = (types.ModuleType(n) for n in ("tools.approval", "agent.redact", "tools", "agent"))
+    approval._resolve_cli_approval_callback = lambda cb=None: callback
+    approval._run_approval_gate = lambda **k: calls.append(k) or {"approved": True}
+    red.sanitize_command_for_display, red.redact_approval_display = (lambda t: t), redact
+    pkg.__path__, pkg.approval, agent.__path__, agent.redact = [], approval, [], red
+    fakes = {"tools": pkg, "tools.approval": approval, "agent": agent, "agent.redact": red}
+    saved = {k: sys.modules.get(k) for k in fakes}
+    sys.modules.update(fakes)
     try:
-        long = "git status\n" + "echo checking\n" * 40 + "mv ~/Documents/taxes ~/.Trash/"
-        for text, field in (("Run on Mac: ls", "reason"), (long, "command"), ("a\nb\nc\nd\ne", "command"), ("&" * 60, "command")):
-            m._gate.ask("mac_shell", "k", text)
-            where, shown, key = calls.pop()
-            assert (where, shown) == (field, text) and key == ("k" if field == "reason" else "plugin_rule:k"), text[:20]
-        m._gate.ask("mac_shell", "k", "ls \u202egnp.sh\r\u200b caf\u00e9 \u0915\u094d\u200d\u0937")
-        assert calls.pop()[1] == "ls \\u202egnp.sh\\x0d\\u200b caf\u00e9 \u0915\u094d\u200d\u0937"
+        run(calls, approval)
+    finally:
+        for k, v in saved.items():
+            sys.modules.pop(k, None) if v is None else sys.modules.__setitem__(k, v)
+
+
+def test_approval_text_goes_in_the_field_hermes_never_cuts():
+    # Hermes cuts a card's reason at 300-500 characters without saying so; its command field is shown whole or Deny-only.
+    def run(calls, approval):
+        for text in ("Run on Mac: ls", "git status\n" * 60 + "mv ~/Documents/taxes ~/.Trash/"):
+            assert m._approve("mac_shell", "k", text) is None
+            k = calls.pop()
+            assert k["display_target"] == text and k["pattern_key"] == "plugin_rule:k" and k["fail_closed_when_no_human"]
+            assert all("another route" in k[f"{w}_message"] for w in ("no_human_block", "cron_deny", "single_query_deny", "unattended_deny"))
         del approval._run_approval_gate
-        assert m._approve("mac_shell", "k", long) is not None  # a changed Hermes refuses, never runs unasked
+        assert m._approve("mac_shell", "k", "ls") is not None  # a changed Hermes refuses, never runs unasked
+
+    _fake_gate(run)
+
+
+def test_masked_text_is_announced_or_refused():
+    import re
+    mask = lambda t: re.sub(r"(?s)<KEY>.*?</KEY>", "[KEY]", re.sub(r"TOKEN=(\"[^\"]*\"|\S+)", "TOKEN=***", t))
+
+    def run(calls, _approval):
+        for text in ("echo <KEY>; mv ~/Documents ~/.Trash/; echo </KEY>", "echo <KEY>\nrm x\n</KEY>", "TOKEN=`rm${IFS}x` y",
+                     "TOKEN=\"a; rm x\" y", "TOKEN=abc; echo <KEY>x</KEY>"):
+            assert "masks part" in m._approve("mac_shell", "k", text) and not calls, text
+        for _ in range(2):
+            assert m._approve("mac_shell", "k", "TOKEN=abc123 make") is None
+        first, second = calls
+        assert m._approve("mac_shell", "k", "TOKEN=${CI_TOKEN} make") is None and "11 characters" in calls.pop()["description"]
+        assert ":once:" in first["pattern_key"] != second["pattern_key"] and "6 characters are hidden" in first["description"]
+
+    _fake_gate(run, redact=mask)
+
+
+def test_cli_prints_text_its_panel_may_cut():
+    printed = []
+
+    class Cli:
+        _approval_choices = None
+
+        def panel(self, command, description, *, allow_permanent=True):
+            return f"asked {len(printed)}"
+
+    cli = types.ModuleType("cli")
+    cli._cprint = printed.append
+    saved, sys.modules["cli"] = sys.modules.get("cli"), cli
+    try:
+        def run(calls, _approval):
+            m._gate.ask("mac_shell", "k", "x")
+            show = calls.pop()["approval_callback"]
+            assert show("a\nb", "d", allow_permanent=False) == "asked 1" and "a\nb" in printed[0]
+            show("\u4e00" * 40, "d")
+            assert len(printed) == 2
+        _fake_gate(run, callback=Cli().panel)
+        _fake_gate(lambda calls, _a: (m._gate.ask("mac_shell", "k", "x"), calls[0]["approval_callback"] is None or 1 / 0),
+                   callback=lambda c, d: "once")  # an editor's callback shares stdout with a protocol: never print
+    finally:
+        sys.modules.pop("cli", None) if saved is None else sys.modules.__setitem__("cli", saved)
+
+
+def test_lost_link_is_reported_as_unknown():
+    class Base:
+        _TRANSPORT_REPLAY_SAFE_TOOLS = frozenset({"list_windows"})
+        _tool_schemas = {}
+
+        def __init__(self, *_a):
+            pass
+
+        @staticmethod
+        def _is_closed_session_error(exc):
+            return isinstance(exc, EOFError)
+
+        def call_tool(self, name, args, timeout=30.0):
+            if args.get("result"):
+                return args["result"]
+            try:
+                raise args["first"]
+            except Exception:
+                raise RuntimeError("reconnect failed")
+
+    MCPError = type("MCPError", (Exception,), {})
+    backend, session = types.ModuleType("tools.computer_use.cua_backend"), types.ModuleType("tools.computer_use.cua_backend_session")
+    unknown = lambda name, exc, code: {"structuredContent": {"code": code}}
+    session.__dict__.update(_CuaDriverSession=Base, _cli_result=None, _cli_run_json=None, _outcome_unknown=unknown)
+    pkg, sub = types.ModuleType("tools"), types.ModuleType("tools.computer_use")
+    pkg.__path__, sub.__path__, pkg.computer_use, sub.cua_backend, sub.cua_backend_session = [], [], sub, backend, session
+    fakes = {"tools": pkg, "tools.computer_use": sub, backend.__name__: backend, session.__name__: session}
+    saved = {k: sys.modules.get(k) for k in fakes}
+    sys.modules.update(fakes)
+    try:
+        s = _load("_rh_offline_rb_link", "remote_backend.py")._build_session_cls()(None, {})
+        assert s._is_closed_session_error(MCPError("Connection closed")) and not s._is_closed_session_error(MCPError("x"))
+        want = {"code": "transport_outcome_unknown", "effect": "unverifiable"}
+        assert s.call_tool("click", {"first": MCPError("Connection closed")})["structuredContent"] == want
+        late = s.call_tool("click", {"result": unknown("click", None, "timeout_outcome_unknown")})["structuredContent"]
+        assert late["effect"] == "unverifiable"
+        for name, first in (("list_windows", MCPError("Connection closed")), ("click", ValueError("bad"))):
+            try:
+                s.call_tool(name, {"first": first})
+            except RuntimeError:
+                continue
+            raise AssertionError(name)
     finally:
         for k, v in saved.items():
             sys.modules.pop(k, None) if v is None else sys.modules.__setitem__(k, v)
@@ -486,6 +596,8 @@ def test_single_use_write_prompts_show_the_content():
     assert write("~/.zshrc", "x" * 30_000) == []  # can't be reviewed: refused without asking
     card = write("~/notes.txt", "x" * 30_000)[0][1]
     assert "of 30000 characters shown" in card
+    assert "of 30000 characters shown" in write("/private/tmp/report.csv", "x" * 30_000)[0][1]
+    assert write("/private/tmp/r/.git/hooks/x", "x" * 30_000) == write("/private/tmp/.ssh/x", "x" * 30_000) == []
     assert "secret-text" not in write("~/Code/a.py", "secret-text")[0][1]
 
 
@@ -502,6 +614,12 @@ def test_pointer_grants_separate_buttons_and_held_keys():
         h = cu.make_handler(lambda: Path(os.environ["HERMES_HOME"]))
         h({"action": "click", "element": 1, "button": "right"}, session_id="s")
         assert sent == ["right_click"] and asked == ["mac_cua:right_click:background"], (sent, asked)
+        for button in ("RIGHT", " Middle "):
+            h({"action": "click", "element": 1, "button": button}, session_id="s")
+        assert sent[1:] == ["right_click", "middle_click"] and "mac_cua:click:background" not in asked, (sent, asked)
+        for bad in ({"button": "side"}, {"delivery_mode": "FOREGROUND"}):
+            assert "nothing was sent" in h({"action": "click", "element": 1, **bad}, session_id="s")
+        assert '"ok": true' in h({"action": "wait", "seconds": 0}, session_id="s") and len(sent) == 3
 
     _with_fake_hermes(check)
 

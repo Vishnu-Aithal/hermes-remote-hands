@@ -300,7 +300,11 @@ def _build_session_cls():
                         or not self._is_closed_session_error(lost)):
                     raise
                 logger.warning("hermes-remote-hands: lost the Mac during %s and could not reconnect: %s", name, e)
-                return _outcome_unknown(name, lost, "transport_outcome_unknown")
+                result = _outcome_unknown(name, lost, "transport_outcome_unknown")
+            sc = result.get("structuredContent") if isinstance(result, dict) else None
+            if isinstance(sc, dict) and sc.get("code") in ("transport_outcome_unknown", "timeout_outcome_unknown"):
+                # Hermes before 1.1 adds "the input likely did not land ... re-issue" unless the effect is set
+                sc.setdefault("effect", "unverifiable")
             if name == "get_window_state":
                 self.last_window_state = result
             return result

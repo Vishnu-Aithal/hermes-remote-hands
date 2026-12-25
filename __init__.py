@@ -297,6 +297,8 @@ _SEARCH_EXCLUDES = tuple(g for x in _SECRET_PARTS for g in (f"!**/{x}", f"!**/{x
     "!**/Library/Containers/com.apple.*/**", "!**/.git/**")
 # A `.git` component: hooks and config execute code on the user's next git command.
 _GIT_INTERNAL_RE = re.compile(r"/\.git(/|$)", re.IGNORECASE)
+# Temporary folders are under /private too, but nothing there runs or signs in by itself.
+_TEMP_RE = re.compile(r"^/+(private/)?(tmp|var/folders)/", re.IGNORECASE)
 # Code points HFS+ ignores in file names (zero-width / direction marks).
 _IGNORABLE_RE = re.compile("[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]")
 
@@ -400,14 +402,15 @@ def _gate_path(tool: str, verb: str, shown: str, detail: str = "", *,
     if not real:
         why = "couldn't check the real path (is python3 installed on the Mac?)"
     elif _is_sensitive(shown, real):
-        why = "credentials / startup files"
+        why = "credentials, startup or system files"
     elif verb == "Write" and _GIT_INTERNAL_RE.search(_fold(real)):
         why = ".git internals (hooks/config run code)"
     elif not inside and (verb == "Write" or strict_outside):
         why = "outside the project folders"
     if why:
         key, tag = _once_key("mac_file"), f"⚠ {why} — "
-        in_full = _is_sensitive(shown, real) or bool(_GIT_INTERNAL_RE.search(_fold(real)))
+        in_full = _is_sensitive(*(_TEMP_RE.sub("/", p) for p in (shown, real))) or bool(
+            _GIT_INTERNAL_RE.search(_fold(real)))
         cap = _MAX_BODY if in_full else _BODY_PREVIEW
         if len(body) > cap:
             if in_full:
@@ -872,6 +875,8 @@ def mac_process(params: dict, **_kw) -> str:
             n = _node()["name"]
             press_enter = params.get("enter") is not False
             then = " then press Enter" if press_enter else " (without Enter)"
+            if "\n" in text or "\r" in text:
+                then += "; every line break in the text also acts as Enter"
             if _SENSITIVE_CMD_RE.search(text):
                 key, reason = _once_key("mac_process"), f"⚠ SENSITIVE input to job {name} on {n}: {text!r}{then}"
             else:  # Enter is what runs the text, so typing it and running it are separate grants
@@ -880,7 +885,9 @@ def mac_process(params: dict, **_kw) -> str:
             if (err := _approve("mac_process", key, reason)) is not None:
                 return err
             enter = "" if not press_enter else f"; {_TMUX} send-keys -t {qp} Enter"
-            code, _o, errout = _ssh(f"{_TMUX} send-keys -t {qp} -l -- {_q(text)}{enter}", timeout=30)
+            # tmux takes a `;` that ends an argument as its own command separator, even with -l
+            typed = text[:-1] + "\\;" if text.endswith(";") else text
+            code, _o, errout = _ssh(f"{_TMUX} send-keys -t {qp} -l -- {_q(typed)}{enter}", timeout=30)
             return json.dumps({"ok": code == 0} if code == 0 else {"error": errout.strip() or "send failed"})
         # start
         command = str(params.get("command") or "").strip()

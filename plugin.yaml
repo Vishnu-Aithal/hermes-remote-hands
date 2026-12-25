@@ -8,7 +8,7 @@ description: >-
   Every call goes through Hermes's approval gate; credential and startup files always prompt.
 author: Vishnu Aithal
 license: MIT
-requires_hermes: ">=0.23.0"
+requires_hermes: ">=0.23.1"
 platforms: [linux, macos]
 provides_tools:
   - mac_shell

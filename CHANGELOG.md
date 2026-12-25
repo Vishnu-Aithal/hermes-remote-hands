@@ -7,10 +7,12 @@
   everything else before contacting the Mac; every input action always asks, whatever Hermes's action table says.
   Hermes versions before 1.1.0 don't have these actions. New offline tests.
 - `capture_after` now needs the same per-session OK as looking at the screen, since it returns a screenshot.
-- **Security:** long commands and texts are shown whole. Hermes shortens a plugin's approval text to 300-500 characters
-  on chat cards (10 rows in the CLI) while still offering Session and Always, so the end of a long command could go
-  unseen. Longer texts now use Hermes's command field, which is shown whole or offers only Deny. Hidden and
-  text-reordering characters are written out.
+- **Security:** approval cards show the whole command or text. Hermes shortens a plugin's approval text to 300-500
+  characters on chat cards (10 rows in the CLI) while still offering Session and Always, so the end of a long command
+  could go unseen. The text now uses Hermes's command field, which chat cards show whole or answer with only Deny; the
+  CLI prints a long text above its panel. This needs Hermes 0.23.1 (0.23.0 cuts long chat cards), the new minimum.
+- **Security:** text that Hermes masks as a secret on the card is announced and approved for one call only, and refused
+  when the masked part could hide a command (e.g. between private-key markers).
 - **Security:** `.git`, credential and startup-file checks compare names the way macOS does, so `.GIT/hooks`,
   `~/library` or a ligature spelling no longer passes as an ordinary path; search excludes ignore case too.
 - **Security:** a `mac_process` job's folder is no longer handed to tmux, which ran `#(command)` found in it. A missing
@@ -18,6 +20,12 @@
 - Prompts say more: whether Enter is pressed after text typed into a job, a job's name, the content of single-use writes
   (startup files, `.git`, outside the project folders), the element for `set_value`, held keys and the mouse button.
   Each of these that changes what happens is also its own grant, and grants use full SHA-256 digests.
+- Startup, credential, system and `.git` files: a write of more than 20,000 characters is refused, because its content
+  must fit on the card. Other single-use write prompts show the first 1,500 characters.
+- `mac_process` send: a `;` at the end of the input is no longer dropped by tmux, and the prompt says that line breaks
+  act as Enter.
+- Screen: `button` is checked before the approval (`RIGHT` right-clicked under a plain-click grant), and `wait` no longer
+  connects to the Mac.
 - Screen: a link that drops during an input is reported as "outcome unknown" instead of "did not land", and the tool
   reconnects; a locked Mac or an empty window list is named. A drag needs coordinates (cua-driver has no element drag).
 

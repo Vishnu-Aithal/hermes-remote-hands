@@ -75,6 +75,11 @@ server never grants it on the Mac.
   `defaults write`, …); credential stores (SSH keys, Keychains, browser profiles and cookies, cloud CLIs); shell rc
   and other startup files; LaunchAgents; writes into `.git/`; and **any write outside your project folders**.
   Paths are resolved **on the Mac** (symlinks included, even dangling ones) before the check.
+  These write prompts show the new content: all of it for credential, startup, system and `.git` files (over 20,000
+  characters is refused), the first 1,500 characters elsewhere.
+- **The card shows the whole text**, or offers only Deny. In the CLI, text too long for the panel is printed above it.
+  Hermes masks secrets on cards: such a prompt says how many characters are hidden and covers one call, and is
+  refused if the hidden part could be more than a plain value (e.g. a private key block).
 - **Reads outside your project folders** need their own per-session grant, separate from project reads.
 - **Looking at the screen** (capture / list apps & windows) needs one OK per session.
 - Hermes's terminal guards (hardline blocks, dangerous-pattern prompts) run on every `mac_shell` command.
@@ -92,7 +97,7 @@ server never grants it on the Mac.
 
 ## Requirements
 
-- **Server:** Hermes Agent **≥ 0.23.0** (Linux or macOS) with OpenSSH. Tested on 0.23.1, Ubuntu 26.04.
+- **Server:** Hermes Agent **≥ 0.23.1** (Linux or macOS) with OpenSSH. Tested on 1.0.7 and 1.1.1, Ubuntu 26.04.
 - **Mac:** macOS 14+, reachable over SSH (Tailscale recommended), with:
   - Command Line Tools for `python3` (`xcode-select --install`): used to resolve paths safely on the Mac;
   - [Homebrew](https://brew.sh) `tmux` (for `mac_process`) and `ripgrep` (for `mac_search`): `brew install tmux ripgrep`;
@@ -283,7 +288,7 @@ python3 tests/test_offline.py        # no Mac needed: settings validation, bypas
 # against a real Mac (awake, unlocked), with the Hermes venv python:
 PY=$(find ~/.hermes/installs -path '*/venv/bin/python' | head -1)   # or the venv your Hermes runs from
 $PY tests/selftest_screen.py     # opens Calculator, clicks 7 × 6 = by element index, reads 42 back, checks hard blocks
-$PY -I tests/selftest_dev.py     # 41 checks: path gates, symlinks, approvals, bypass guard, timeouts, tmux, patch
+$PY -I tests/selftest_dev.py     # path gates, symlinks, approvals, bypass guard, timeouts, tmux, patch
 ```
 
 The live tests replace the approval gate with a recorder (or set YOLO for their own process), because no human is
