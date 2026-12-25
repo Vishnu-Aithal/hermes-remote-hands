@@ -31,7 +31,7 @@ _WORD_RE = re.compile(rf"(?:{_V}|&[A-Za-z_]\w*=)*;?", re.ASCII)
 _NAME_RE = re.compile(r"[A-Za-z_][\w.\-]{0,99}[=:]", re.ASCII)
 _ASSIGN_RE = re.compile(rf"[A-Za-z_]\w*={_VALUE};?", re.ASCII)
 _KNOWN_DOLLAR_RE = re.compile(rf"\$\(\(\w+[+\-]\d+\)\)|{_VAR}|\$(?![\w({{\['\"])", re.ASCII)
-_HTTP_CLIENTS = {"curl", "wget", "http", "https", "xh"}  # they never run their arguments
+_CURL_DATA = {"-H", "--header", "-d", "--data", "--data-raw", "--data-binary", "--json"}  # curl only sends what follows
 _HEADER_ARG_RE = re.compile(rf"""(["'])[A-Za-z][\w\-]*:[ ](?:(?:Bearer|Basic|Token|token)[ ])?(?:{_V}*|{_VAR})\1(?=[ \t\n;|&]|$)""",
                             re.ASCII)
 _JSON_ARG_RE = re.compile(r"'([{\[][^']*)'(?=[ \t\n;|&]|$)")
@@ -59,7 +59,7 @@ def _spaced_as_shown(plain: str, shown: str) -> str:
     return re.sub(r'("[\w.\-]+":)(?=")', spaced, plain)
 
 
-def _http_data_end(text: str, at: int) -> int:
+def _curl_data_end(text: str, at: int) -> int:
     """Where the quoted argument at *at* ends, if as a whole it is one HTTP header or a JSON object or list; else 0."""
     if m := _HEADER_ARG_RE.match(text, at):
         return m.end()
@@ -72,19 +72,20 @@ def _http_data_end(text: str, at: int) -> int:
 class _Place(NamedTuple):
     quoted: bool  # it starts inside quotes
     assigning: bool  # in command position, or only NAME=value words (or `export`) come before
-    http_data: int  # how long the header or JSON argument of an HTTP client goes on from here, or 0
+    curl_data: int  # how long the header or JSON that curl is told to send goes on from here, or 0
 
 
 def _shell_places(text: str) -> dict[int, _Place]:
     """{offset: place} for every offset where a run of non-blank characters starts in shell command *text*. Offsets after
     the first thing this small reader does not follow (substitution, redirection, grouping, comment) are missing."""
     out: dict[int, _Place] = {}
-    program, assigning, data_end, word_at, quote, i, blank = "", True, 0, -1, "", 0, True
+    program, previous, assigning, data_end, word_at, quote, i, blank = "", "", True, 0, -1, "", 0, True
     while i < len(text):
         c = text[i]
         if blank and c not in " \t\n":
             if not quote:
-                data_end = _http_data_end(text, i) if c in "\"'" and program in _HTTP_CLIENTS else 0
+                sent = c in "\"'" and program == "curl" and previous in _CURL_DATA
+                data_end = _curl_data_end(text, i) if sent else 0
             out[i] = _Place(bool(quote), assigning, max(0, data_end - i))
         blank = c in " \t\n"
         known = _KNOWN_DOLLAR_RE.match(text, i) if c == "$" and quote != "'" else None
@@ -97,9 +98,9 @@ def _shell_places(text: str) -> dict[int, _Place]:
             if word_at >= 0:
                 word, word_at = text[word_at:i], -1
                 assigning = assigning and bool(_ASSIGN_RE.fullmatch(word) or not program and word == "export")
-                program = program or word
+                program, previous = program or word, word
             if c not in " \t":
-                program, assigning = "", True
+                program, previous, assigning = "", "", True
             i += 1
         elif c in "(){}<>" or c == "#" and word_at < 0:
             break
@@ -118,7 +119,7 @@ def _only_data(word: str, shown: str, place: Optional[_Place], last: bool) -> bo
             return False
     if word.endswith(";") and not shown.endswith(";"):
         return False
-    if place and place.http_data and word[place.http_data:] in ("", ";"):
+    if place and place.curl_data and word[place.curl_data:] in ("", ";"):
         return True
     head = len(os.path.commonprefix([word, shown]))
     tail = len(os.path.commonprefix([word[head:][::-1], shown[head:][::-1]]))
@@ -176,8 +177,8 @@ def _cli_callback(approval: Any) -> Any:
 
 
 def quoted(text: str) -> tuple[str, str]:
-    """(what to put before it, *text*) for the end of a prompt, on its own lines and without added quotes: a mask that swallows a closing quote
-    would make the rest of the card read wrongly."""
+    """(what to put before it, *text*) for the end of a prompt, on its own lines and without added quotes: a mask that
+    swallows a closing quote would make the rest of the card read wrongly."""
     if not text.strip():
         return f": {text!r}", ""
     around = "" if text == text.strip() else " (spaces or line breaks around it)"

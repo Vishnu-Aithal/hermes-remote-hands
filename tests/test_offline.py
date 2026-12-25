@@ -509,9 +509,10 @@ def test_masked_text_is_announced_or_refused():
             ("curl 'X-Key: a';evil", "a';evil", "a'"), ("echo '{\"k\":a;evil}' | sh", "a;evil"), ("echo '{ \"evil\"; }' | sh", "evil"),
             ("X=/../bin/sh; a-b=$X y", "$X"), ("TOKEN=x&PATH=. ls", "x&PATH=."), ("' 'https://x/?token=a&PATH=. ls' '", "a&PATH=."),
             ("nohup \\\n A=/bin/sh x", "/bin/sh"), ("curl x \"$(y)\" 'X-Key: a/b'", "a/b"), ("sh <<E\nA=/bin/sh x\nE", "/bin/sh"),
-            ("\"# K=a/../evil '\" x", "a/../evil"), ("x\"\nKey: /../evil \"", "/../evil"), ("token: rm x", "rm"), ("nohup >| curl 'X-Key: a/b' x", "a/b"), ("nohup >| A=/b/sh x", "/b/sh"),
+            ("\"# K=a/../evil '\" x", "a/../evil"), ("x\"\nKey: /../evil \"", "/../evil"), ("token: rm x", "rm"), ("wget --use-askpass 'X-Key: a/b' x", "a/b"), ("curl -o 'X-Key: a/b' x", "a/b"),
+            ("curl -K 'X-Key: ab' x", "ab"), ("curl 'X-Key: ab' x", "ab"), ("x -H 'X-Key: ab' x", "ab"), ("curl; -H 'X-Key: ab'", "ab"), ("nohup >| curl 'X-Key: a/b' x", "a/b"), ("nohup >| A=/b/sh x", "/b/sh"),
             ("echo '[ 1 ]; exec -a \"k\": \"/bin/x\" y' | sh", "/bin/x"), ("curl '[ 1 ]; exec -a \"k\": \"/bin/x\" y' | sh", "/bin/x"),
-            ("echo 'X-Key: ab'", "ab"), ("curl '{\"k\": \"a\"}';evil", "a\"}';evil"), ("curl 'X-Key: a';evil", "a';evil"), ("TOKEN=x!!:$:Q", "x!!:$:Q"), ("TOKEN=x!! y", "x!!"), ("nohup \"${x:-\";A=/b/sh\"}\"", "/b/sh"),
+            ("echo 'X-Key: ab'", "ab"), ("curl -d '{\"k\": \"a\"}';evil", "a\"}';evil"), ("curl -H 'X-Key: a';evil", "a';evil"), ("TOKEN=x!!:$:Q", "x!!:$:Q"), ("TOKEN=x!! y", "x!!"), ("nohup \"${x:-\";A=/b/sh\"}\"", "/b/sh"),
             (": 'x '&TOKEN=a&PATH=. '; ls", "a&PATH=."), ("exec -a \"Token: rm x", "rm"), ("x\nsk-now:x y", "sk-now"), ("x\nsk-now=x y", "sk-now=x"), ("ftp://x/y z", "ftp:"),
             ("'T=$(x):b' y", "$(x)"), ("\"T=`x`:b\" y", "`x`"), ("exec -a \\\ntoken: rm x", "rm"),
             ("exec -a " + "x" * 199 + " token: rm x", "rm"), ("exec -a " + "x" * 400 + "\ttoken: rm x", "rm")):

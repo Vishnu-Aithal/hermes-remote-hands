@@ -85,11 +85,13 @@ server never grants it on the Mac.
   - in `mac_shell` and job commands, before any redirection, `$(…)`, brackets or comment:
     - `NAME=value` in front of a command or after `export`, also with `/`, or with one whole `$NAME` or
       `$((NAME+1))` as the value;
-    - a quoted `"Header: value"` or `'{"json": "value"}'` argument of `curl`, `wget`, `http`, `https` or `xh`.
+    - for `curl`, a quoted `"Header: value"` or `'{"key": "value"}'` right after `-H`, `--header`, `-d`, `--data`,
+      `--data-raw`, `--data-binary` or `--json` (in a header, `Bearer`, `Basic` or `Token` before the value and one
+      whole `$NAME` are fine);
+    - a quoted URL with `&` in it, under the same rule as `NAME=value` anywhere.
 
-  Outside JSON, the value can't contain spaces, quotes, brackets, backslashes or `$ ! & ; | < >`. Exceptions: the
-  variables above (one whole `$NAME` in a header too), `Bearer`, `Basic` or `Token` before a header's value, and `&` in
-  a quoted URL. Anything else is refused without asking, e.g. `--password value`, a key on
+  A hidden value never contains spaces and, except in that JSON, no quotes, brackets, backslashes or `$ ! & ; | < >`
+  beyond the cases above. Anything else is refused without asking, e.g. `--password value`, a key on
   its own, a `key: value` line, `KEY="$(command)"` or a private key block. Then keep the secret in a file on the Mac
   and run a script that reads it. File content written outside startup, credential, system and `.git` locations is
   not refused for this; the prompt says that parts of it are hidden.
