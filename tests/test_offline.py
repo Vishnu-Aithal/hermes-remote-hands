@@ -480,71 +480,41 @@ def test_approval_text_goes_in_the_field_hermes_never_cuts():
     _fake_gate(run)
 
 
-def test_masked_text_is_announced_or_refused():
-    # Whatever Hermes masks, only words that can be nothing but data are accepted.
+def test_text_with_something_masked_is_refused():
     def run(calls, _approval):
-        def hides(text, *secrets, content="", shell=True):
-            red = sys.modules["agent.redact"]
-            red.redact_approval_display = lambda t, force=False: _mask(t, secrets)
-            res = m._gate.ask("mac_shell", "k", "Run on Mac: ", text, content, shell=shell)
+        red = sys.modules["agent.redact"]
+
+        def hides(text, *secrets, content="", mask="***"):
+            def redact(t, force=False):
+                for s in secrets:
+                    t = t.replace(s, mask)
+                return t
+            red.redact_approval_display = redact
+            res = m._gate.ask("mac_shell", "k", "Run on Mac: ", text, content)
+            assert res["approved"] or res["message"].startswith("Refused: ")
             return calls.pop() if res["approved"] else None
 
-        def _mask(t, secrets):
-            for s in secrets:
-                t = t.replace(s, "***")
-            return t
-
         for text, *secrets in (
-            ("exec -a --token rm -rf x", "rm"), ("exec -a --token 'r''m' -rf x", "'r''m'"), ("exec sk-now", "sk-now"), ("sk-now", "sk-now"),
-            ("PASS='rm$IFS-rf$IFS~' && eval $PASS", "rm$IFS-rf$IFS~"), ("TOKEN=`x` y", "`x`"), ("TOKEN=$(/tmp/x) y", "/tmp/x"),
-            ("LOGIN=a;{rm,-rf,x} y", "a;{rm,-rf,x}"), ("TOKEN={rm,x} y", "{rm,x}"), ("TOKEN=x\\ny", "x\\ny"), ("a 'b c d' e", "b c"),
-            ("x\nrm y", "\nrm"), ("PASS= rm x", "rm"), ("PASS=\nrm x", "rm"), ("TOKEN=a\u00a0b", "a\u00a0b"),
-            ("TOKEN=a' b 'rm x", "a'"), ("exec -a \"password\": \"rm\" x", "rm"), ("TOKEN=a&&rm x", "a&&rm"),
-            ("sh -c '{ exec -a \"password\": \"rm\", }'", "rm"), ("echo <KEY> ; mv x y ; echo </KEY>", "<KEY> ; mv x y ; echo </KEY>"),
-            ("mkdir -p Key:; Key:/../../bin/touch x", "/../../bin/touch"), ("mkdir a-b=; a-b=/../bin/sh x", "/../bin/sh"),
-            ("\"Key:/../bin/sh\" x", "/../bin/sh"), ("postgres://u:/../../evil@x y", "/../../evil"), ("https://u:/../evil@x/bin/sh y", "/../evil"),
-            ("A=' 'X-Key: ./evil' '", "./evil"), ("curl A=' 'X-Key: ./evil' '", "./evil"), ("A=' '[\n{\n\"x\":\n\"./evil\"}\n]' '", "./evil"),
-            ("PATH=.:$PATH; \"evil\":\"x\" y", "evil"), ("nice 'X-Key: evil'", "evil"), ("curl x; 'X-Key: ./evil'", "./evil"),
-            ("sudo A=/bin/sh x", "/bin/sh", "A="), ("curl \"$(x)\" -H 'X-Key: a b'", "a b"),
-            ("curl 'X-Key: a';evil", "a';evil", "a'"), ("echo '{\"k\":a;evil}' | " "sh", "a;evil"), ("echo '{ \"evil\"; }' | " "sh", "evil"),
-            ("X=/../bin/sh; a-b=$X y", "$X"), ("TOKEN=x&PATH=. ls", "x&PATH=."), ("' 'https://x/?token=a&PATH=. ls' '", "a&PATH=."),
-            ("nohup \\\n A=/bin/sh x", "/bin/sh"), ("curl x \"$(y)\" 'X-Key: a/b'", "a/b"), ("sh <<E\nA=/bin/sh x\nE", "/bin/sh"),
-            ("\"# K=a/../evil '\" x", "a/../evil"), ("x\"\nKey: /../evil \"", "/../evil"), ("token: rm x", "rm"), ("perl -e '@API_TOKEN=qx-evil-;'", "qx-evil-"), ("perl -e 'x; API_TOKEN=qx:evil+x: ;'", "qx:evil+x:"),
-            ("perl -e API_TOKEN=qx-evil-", "evil"), ("ruby -e 'API_TOKEN=%x-evil- ;'", "%x-evil-"), ("git -c alias.password=evil password", "evil"),
-            ("GIT_CONFIG_KEY_0=evil git", "evil"), ("x GIT_CONFIG_KEY_0=evil", "evil"), ("gh --token=a-b", "a-b"), ("perl -e 'a://u:qx-evil-@h/p'", "qx-evil-"),
-            ("RESTIC_PASSWORD_COMMAND=/bin/x restic", "/bin/x"), ("git -c credential.helper=x y", "x y", "x"),
-            ("git -c credential.helper=evil y", "evil"), ("PASSWORD_FILE=evil y", "evil"), ("SUDO_ASKPASS=evil y", "evil"),
-            ("curl -u bob:abc x", "abc"), ("+1555;evil;1234 x", "5;evil;1"), ("wget --use-askpass 'X-Key: a/b' x", "a/b"), ("curl -o 'X-Key: a/b' x", "a/b"),
-            ("curl -K 'X-Key: ab' x", "ab"), ("curl 'X-Key: ab' x", "ab"), ("x -H 'X-Key: ab' x", "ab"), ("curl; -H 'X-Key: ab'", "ab"), ("nohup >| curl 'X-Key: a/b' x", "a/b"), ("nohup >| A=/b/sh x", "/b/sh"),
-            ("echo '[ 1 ]; exec -a \"k\": \"/bin/x\" y' | " "sh", "/bin/x"), ("curl '[ 1 ]; exec -a \"k\": \"/bin/x\" y' | " "sh", "/bin/x"),
-            ("echo 'X-Key: ab'", "ab"), ("curl -d '{\"k\": \"a\"}';evil", "a\"}';evil"), ("curl -H 'X-Key: a';evil", "a';evil"), ("TOKEN=x!!:$:Q", "x!!:$:Q"), ("TOKEN=x!! y", "x!!"), ("nohup \"${x:-\";A=/b/sh\"}\"", "/b/sh"),
-            (": 'x '&TOKEN=a&PATH=. '; ls", "a&PATH=."), ("exec -a \"Token: rm x", "rm"), ("x\nsk-now:x y", "sk-now"), ("x\nsk-now=x y", "sk-now=x"), ("ftp://x/y z", "ftp:"),
-            ("'T=$(x):b' y", "$(x)"), ("\"T=`x`:b\" y", "`x`"), ("exec -a \\\ntoken: rm x", "rm"),
-            ("exec -a " + "x" * 199 + " token: rm x", "rm"), ("exec -a " + "x" * 400 + "\ttoken: rm x", "rm")):
+            ("API_TOKEN=abc make", "abc"), ("PASS=1 PASS=2 x", "1", "2"), ("exec -a --token evil x", "evil"), ("evil", "evil"),
+            ("CARGO_ALIAS_PASSWORD=evil cargo password", "evil"), ("git -c alias.password=evil password", "evil"),
+            ("curl -H 'X-Key: a/b' x", "a/b"), ("a\nrm b", "\nrm"), ("a <KEY> ; mv x y ; </KEY>", "<KEY> ; mv x y ; </KEY>"),
+            ("+1555;evil;1234 x", "5;evil;1"), ("x 5551234567", "5123"), ("+15551234567 evil", "5123", "evil"),
+            ("+1555\u0661\u0662\u06634567", "\u0661\u0662\u0663")):
             assert hides(text, *secrets) is None, text
-        for n, text, *secrets in (
-            (1, "TOKEN=abc123 make", "abc123"), (2, "API_KEY=a1 DB_PASSWORD2=b2 make", "a1", "b2"), (1, "echo 'TOKEN=abc' >> .env", "abc'"),
-            (1, "TOKEN=$T make", "$T"), (1, "export TOKEN=\"${T}\"; make", "${T}"), (1, "export TOKEN=abc; make", "abc;", "abc"), (1, "gh --token=abc x", "abc"), (1, "KEY=a/b/c= make", "a/b/c="), (1, "export KEY=a/b; make", "a/b"),
-            (1, "curl -H 'X-Key: a/b' x", "a/b"), (1, "x && curl -H \"Authorization: Bearer $T\" x", "$T"), (1, "API_KEY=sk-a.b/c+d= make", "sk-a.b/c+d="), (1, "DATABASE_URL=postgres://u:a-b@h/d make", "a-b"), (1, "x '+15551234567', y", "5123"), (1, "echo Call +15551234567.", "5123"),
-            (1, "curl 'https://x/?a=1&token=abc&b=2'", "abc"), (1, "git clone https://u:abc@x/y.git", "abc"), (1, "PASS=$((PASS+1)); x", "$((PASS+1))"),
-            (1, "curl -H \"Authorization: Bearer abc\" x", "abc"), (1, "curl -d '{\"u\":\"bob\",\"password\":\"abc\"}' x", "abc"),
-            (1, "curl -d '{\"u\": \"bob\", \"password\": \"a/b!\"}' x", "a/b!"), (1, "curl 'https://x/?a=1&TOKEN=abc'; x", "abc")):
+        for n, text in ((1, "+15551234567"), (1, "Call me on '+15551234567', ok?"), (2, "+15551234567 or\n+445551234567")):
             keys = set()
             for _ in range(2):
-                k = hides(text, *secrets)
-                assert k and f"{n} hidden value" in k["description"] and "***" in k["display_target"], text
+                k = hides(text, "5123", mask="****")
+                assert f"{n} phone number" in k["description"] and "****" in k["display_target"], text
                 keys.add(k["pattern_key"])
             assert len(keys) == 2 and all(":once:" in x for x in keys)
-        for text, secret in (("TOKEN=a/b x", "a/b"), ("curl 'X-Key: a' x", "a'"), ("TOKEN=$X x", "$X")):  # typed text, file content
-            assert hides(text, secret, shell=False) is None, text
-        assert hides("TOKEN=abc x", "abc", shell=False)
         k = hides("Write /tmp/x", "abc d", content="see abc d")  # plain file content: announced only
-        assert "parts of the content" in k["description"] and k["display_target"].endswith("see ***")
-        assert hides("Write /tmp/sk-now", "sk-now", content="x") is None
+        assert "parts of the content" in k["description"] and k["display_target"].endswith("see ***") and ":once:" in k["pattern_key"]
+        assert hides("Write /tmp/evil", "evil", content="x") is None
+        assert ":once:" not in hides("ls", "nothing")["pattern_key"]
 
-        red = sys.modules["agent.redact"]  # the forced second pass of chat cards counts too
-        red.redact_approval_display = lambda t, force=False: t.replace("`x`", "***") if force else t
-        assert not m._gate.ask("mac_shell", "k", "Run: ", "LOGIN=`x` y")["approved"]
+        red.redact_approval_display = lambda t, force=False: t.replace("evil", "***") if force else t  # chat cards mask twice
+        assert not m._gate.ask("mac_shell", "k", "evil")["approved"]
         red.redact_approval_display = lambda t, force=False: t + "*"  # never settles
         assert not m._gate.ask("mac_shell", "k", "ls")["approved"] and not calls
 

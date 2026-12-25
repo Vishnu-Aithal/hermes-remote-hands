@@ -443,12 +443,11 @@ def _once_key(kind: str) -> str:
 
 # ── approvals ───────────────────────────────────────────────────────────────
 
-def _approve(tool: str, rule_key: str, reason: str, command: str = "", content: str = "", *,
-             shell: bool = False) -> Optional[str]:
+def _approve(tool: str, rule_key: str, reason: str, command: str = "", content: str = "") -> Optional[str]:
     """None when approved, else a JSON error. The card shows *reason* + *command*, or *content* below (see gate.ask). Public plugin entry point into Hermes's shared human gate
     (session/permanent grants, CLI prompt, gateway pending, cron policy; fails closed with nobody to ask)."""
     try:
-        res = _gate.ask(tool, rule_key, reason, command, content, shell=shell)
+        res = _gate.ask(tool, rule_key, reason, command, content)
     except Exception as e:  # fail CLOSED: an approval-API change must never mean "run unapproved"
         logger.warning("hermes-remote-hands: approval gate unavailable (%s); refusing", e)
         return json.dumps({"error": f"approval gate unavailable ({e}); refusing to act on the Mac"})
@@ -498,7 +497,7 @@ def _command_gate(tool: str, command: str, cwd: str = "", job: str = "") -> Opti
     else:
         key = f"{tool}:" + _digest(job, cwd, command)
         reason = f"{run} {node['name']}{where}: "
-    return _approve(tool, key, reason, command, shell=True)
+    return _approve(tool, key, reason, command)
 
 
 def mac_shell(params: dict, **_kw) -> str:

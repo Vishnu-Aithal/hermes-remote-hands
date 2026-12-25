@@ -11,9 +11,10 @@
   characters on chat cards (10 rows in the CLI) while still offering Session and Always, so the end of a long command
   could go unseen. The text now uses Hermes's command field, which chat cards show whole or answer with only Deny; the
   CLI prints a long text above its panel. This needs Hermes 0.23.1 (0.23.0 cuts long chat cards), the new minimum.
-- **Security:** when Hermes masks a secret on the card, the prompt now says so and covers one call only. The call is
-  refused without asking, also in YOLO mode, unless the card shows what each hidden value is for, such as
-  `API_TOKEN=…`. The README lists the accepted forms. A command or text of more than 100,000 characters is refused too.
+- **Security, changes what works:** commands, typed text and job input in which Hermes masks a secret on the card are
+  now refused, also in YOLO mode, because a command could hide in the masked part. Let the command read
+  the secret from a file on the Mac instead (see the README). Phone numbers still work, one approval per call. A command
+  or text of more than 100,000 characters is refused too.
 - **Security:** `.git`, credential and startup-file checks compare names the way macOS does, so `.GIT/hooks`,
   `~/library` or a ligature spelling no longer passes as an ordinary path; search excludes ignore case too.
 - **Security:** a `mac_process` job's folder is no longer handed to tmux, which ran `#(command)` found in it. A missing
