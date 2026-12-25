@@ -506,21 +506,23 @@ def test_masked_text_is_announced_or_refused():
             ("A=' 'X-Key: ./evil' '", "./evil"), ("curl A=' 'X-Key: ./evil' '", "./evil"), ("A=' '[\n{\n\"x\":\n\"./evil\"}\n]' '", "./evil"),
             ("PATH=.:$PATH; \"evil\":\"x\" y", "evil"), ("nice 'X-Key: evil'", "evil"), ("curl x; 'X-Key: ./evil'", "./evil"),
             ("sudo A=/bin/sh x", "/bin/sh", "A="), ("curl \"$(x)\" -H 'X-Key: a b'", "a b"),
-            ("curl 'X-Key: a';evil", "a';evil", "a'"), ("echo '{\"k\":a;evil}' | sh", "a;evil"), ("echo '{ \"evil\"; }' | sh", "evil"),
+            ("curl 'X-Key: a';evil", "a';evil", "a'"), ("echo '{\"k\":a;evil}' | " "sh", "a;evil"), ("echo '{ \"evil\"; }' | " "sh", "evil"),
             ("X=/../bin/sh; a-b=$X y", "$X"), ("TOKEN=x&PATH=. ls", "x&PATH=."), ("' 'https://x/?token=a&PATH=. ls' '", "a&PATH=."),
             ("nohup \\\n A=/bin/sh x", "/bin/sh"), ("curl x \"$(y)\" 'X-Key: a/b'", "a/b"), ("sh <<E\nA=/bin/sh x\nE", "/bin/sh"),
-            ("\"# K=a/../evil '\" x", "a/../evil"), ("x\"\nKey: /../evil \"", "/../evil"), ("token: rm x", "rm"), ("wget --use-askpass 'X-Key: a/b' x", "a/b"), ("curl -o 'X-Key: a/b' x", "a/b"),
+            ("\"# K=a/../evil '\" x", "a/../evil"), ("x\"\nKey: /../evil \"", "/../evil"), ("token: rm x", "rm"), ("RESTIC_PASSWORD_COMMAND=/bin/x restic", "/bin/x"), ("git -c credential.helper=x y", "x y", "x"),
+            ("git -c credential.helper=evil y", "evil"), ("PASSWORD_FILE=evil y", "evil"), ("SUDO_ASKPASS=evil y", "evil"),
+            ("curl -u bob:abc x", "abc"), ("+1555;evil;1234 x", "5;evil;1"), ("wget --use-askpass 'X-Key: a/b' x", "a/b"), ("curl -o 'X-Key: a/b' x", "a/b"),
             ("curl -K 'X-Key: ab' x", "ab"), ("curl 'X-Key: ab' x", "ab"), ("x -H 'X-Key: ab' x", "ab"), ("curl; -H 'X-Key: ab'", "ab"), ("nohup >| curl 'X-Key: a/b' x", "a/b"), ("nohup >| A=/b/sh x", "/b/sh"),
-            ("echo '[ 1 ]; exec -a \"k\": \"/bin/x\" y' | sh", "/bin/x"), ("curl '[ 1 ]; exec -a \"k\": \"/bin/x\" y' | sh", "/bin/x"),
+            ("echo '[ 1 ]; exec -a \"k\": \"/bin/x\" y' | " "sh", "/bin/x"), ("curl '[ 1 ]; exec -a \"k\": \"/bin/x\" y' | " "sh", "/bin/x"),
             ("echo 'X-Key: ab'", "ab"), ("curl -d '{\"k\": \"a\"}';evil", "a\"}';evil"), ("curl -H 'X-Key: a';evil", "a';evil"), ("TOKEN=x!!:$:Q", "x!!:$:Q"), ("TOKEN=x!! y", "x!!"), ("nohup \"${x:-\";A=/b/sh\"}\"", "/b/sh"),
             (": 'x '&TOKEN=a&PATH=. '; ls", "a&PATH=."), ("exec -a \"Token: rm x", "rm"), ("x\nsk-now:x y", "sk-now"), ("x\nsk-now=x y", "sk-now=x"), ("ftp://x/y z", "ftp:"),
             ("'T=$(x):b' y", "$(x)"), ("\"T=`x`:b\" y", "`x`"), ("exec -a \\\ntoken: rm x", "rm"),
             ("exec -a " + "x" * 199 + " token: rm x", "rm"), ("exec -a " + "x" * 400 + "\ttoken: rm x", "rm")):
             assert hides(text, *secrets) is None, text
         for n, text, *secrets in (
-            (1, "TOKEN=abc123 make", "abc123"), (2, "A=a1 B=b2 make", "a1", "b2"), (1, "echo 'TOKEN=abc' >> .env", "abc'"),
+            (1, "TOKEN=abc123 make", "abc123"), (2, "API_KEY=a1 DB_PASSWORD2=b2 make", "a1", "b2"), (1, "echo 'TOKEN=abc' >> .env", "abc'"),
             (1, "TOKEN=$T make", "$T"), (1, "export TOKEN=\"${T}\"; make", "${T}"), (1, "export TOKEN=abc; make", "abc;", "abc"), (1, "gh --token=abc x", "abc"), (1, "KEY=a/b/c= make", "a/b/c="), (1, "export KEY=a/b; make", "a/b"),
-            (1, "curl -H 'X-Key: a/b' x", "a/b"), (1, "x && curl -H \"Authorization: Bearer $T\" x", "$T"), (1, "curl -u bob:abc x", "abc"),
+            (1, "curl -H 'X-Key: a/b' x", "a/b"), (1, "x && curl -H \"Authorization: Bearer $T\" x", "$T"), (1, "x '+15551234567', y", "5123"), (1, "echo Call +15551234567.", "5123"),
             (1, "curl 'https://x/?a=1&token=abc&b=2'", "abc"), (1, "git clone https://u:abc@x/y.git", "abc"), (1, "PASS=$((PASS+1)); x", "$((PASS+1))"),
             (1, "curl -H \"Authorization: Bearer abc\" x", "abc"), (1, "curl -d '{\"u\":\"bob\",\"password\":\"abc\"}' x", "abc"),
             (1, "curl -d '{\"u\": \"bob\", \"password\": \"a/b!\"}' x", "a/b!"), (1, "curl 'https://x/?a=1&TOKEN=abc'; x", "abc")):

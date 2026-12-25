@@ -776,7 +776,7 @@ def mac_search(params: dict, **_kw) -> str:
             return _offline()
         err, real = _gate_path("mac_search", "Read", shown, f" (search {target}"
                                f"{', incl. hidden files' if params.get('hidden') else ''})",
-                               strict_outside=bool(params.get("hidden")), data=f"Pattern: {pattern}")
+                               strict_outside=bool(params.get("hidden")), data=f"Pattern: {pattern}" + (f"\nOnly files: {glob}" if glob else ""))
         if err is not None:
             return err
         argv = ["rg", "--no-config", "--no-follow", "--color=never"]  # ignore a user ripgreprc (--follow etc.)

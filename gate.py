@@ -29,6 +29,9 @@ _VAR = r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"  # or exactly one variable
 _VALUE = rf"""(?:{_V}*|{_VAR}|"(?:{_V}*|{_VAR})"|'{_V}*'|\$\(\(\w+[+\-]\d+\)\))"""
 _WORD_RE = re.compile(rf"(?:{_V}|&[A-Za-z_]\w*=)*;?", re.ASCII)
 _NAME_RE = re.compile(r"[A-Za-z_][\w.\-]{0,99}[=:]", re.ASCII)
+# Names whose value is a secret. Others that Hermes masks can hold a command (RESTIC_PASSWORD_COMMAND, credential.helper).
+_SECRET_NAME_RE = re.compile(r"[\w.\-]*(?:token|key|secret|password|passwd|passphrase|(?<!ask)pass|pwd|auth|credential|cookie"
+                             r"|jwt|(?:key|client)_?id)s?(?:_?\d+)?", re.ASCII | re.IGNORECASE)
 _ASSIGN_RE = re.compile(rf"[A-Za-z_]\w*={_VALUE};?", re.ASCII)
 _KNOWN_DOLLAR_RE = re.compile(rf"\$\(\(\w+[+\-]\d+\)\)|{_VAR}|\$(?![\w({{\['\"])", re.ASCII)
 _CURL_DATA = {"-H", "--header", "-d", "--data", "--data-raw", "--data-binary", "--json"}  # curl only sends what follows
@@ -124,16 +127,20 @@ def _only_data(word: str, shown: str, place: Optional[_Place], last: bool) -> bo
     head = len(os.path.commonprefix([word, shown]))
     tail = len(os.path.commonprefix([word[head:][::-1], shown[head:][::-1]]))
     before, hidden, after = word[:head], word[head:len(word) - tail], word[len(word) - tail:]
-    if place and place.assigning and not place.quoted and _ASSIGN_RE.fullmatch(word) and "=" in before:
+    if re.search(r"\+\d+$", before, re.ASCII) and re.fullmatch(r"\d+", hidden, re.ASCII):  # the middle of a phone number
+        return True
+    if (place and place.assigning and not place.quoted and _ASSIGN_RE.fullmatch(word) and "=" in before
+            and _SECRET_NAME_RE.fullmatch(word[:word.index("=")])):
         return True
     marks = [c for c in word if c in "\"'"]
     bare = word if len(marks) > 2 or len(set(marks)) > 1 else re.sub("[\"']", "", word)
     whole = place and not place.quoted and len(marks) == 2 and word[0] == marks[0] == word.rstrip(";")[-1]
     if "/" in hidden or "&" in word and not whole or not _WORD_RE.fullmatch(bare):
         return False
-    # Whatever surrounds the word, even looked up as a program its file name shows: `TOKEN=…`, `user:…`, or what follows
-    # `https://…@host/`. Without a `/` the hidden part can't lead to another file.
-    return bool(_NAME_RE.search(before.rpartition("/")[2])
+    # Whatever surrounds the word, even looked up as a program its file name shows: `TOKEN=…`, `https://user:…`, or what
+    # follows `https://…@host/`. Without a `/` the hidden part can't lead to another file.
+    names = _NAME_RE.findall(before.rpartition("/")[2])
+    return bool(names and ("://" in before or _SECRET_NAME_RE.fullmatch(names[-1][:-1]))
                 or re.fullmatch(r"[\"']?[a-z][a-z0-9+.\-]*://", before)
                 and re.match(r"[\w.\-]*@[\w.\-]+(?::\d+)?/.*\w", after, re.ASCII))
 
@@ -219,12 +226,13 @@ def ask(tool: str, rule_key: str, text: str, command: str = "", content: str = "
             "Refused without asking: Hermes hides part of this text as a secret on approval cards, and the hidden part "
             "might be more than a value, so the user could not check what would run. Nothing was done. The README "
             "(Approvals) lists what is accepted. Simplest: put the secret in a file on the Mac and run a script that "
-            "reads it, or write it as NAME=value in front of a mac_shell command, where the value has no spaces, "
-            "quotes, brackets or any of $ ! & ; | < > \\. Or ask the user to do this step.")}
+            "reads it, or write it in front of a mac_shell command as NAME=value, where NAME ends in TOKEN, KEY, SECRET "
+            "or PASSWORD and the value has only ASCII letters, digits and _-.+/=:@%,~?#^*. Or ask the user to do this "
+            "step.")}
     note = ""
     if notes:
         rule_key = f"{rule_key}:once:{os.urandom(8).hex()}"
-        note = f". ⚠ {', '.join(notes)}: Hermes masks what looks like a secret"
+        note = f". ⚠ {', '.join(notes)}: Hermes masks what looks like a secret or phone number"
     subject = f"Tool '{tool}' requires approval"
     nobody = (f"BLOCKED: {subject}, and nobody is present to give it. This action is reserved for a human decision: do "
               "not retry it by another route; ask the user how to proceed when they are available.")
