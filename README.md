@@ -81,16 +81,18 @@ server never grants it on the Mac.
   More than 100,000 characters is refused.
 - **Secrets on the card:** Hermes masks them. The prompt then says how many values are hidden and covers one call. It
   goes ahead only if what is hidden can't be a command or a path to one:
-  - `NAME=value`, `--option=value`, `user:password`, a URL login, or a `key: value` or `key = value` line, if the
-    hidden part has no `/`;
-  - `NAME=value` in front of a command or after `export`, also with `/`;
-  - a quoted `"Header: value"` or `'{"json": "value"}'` argument of `curl`, `wget`, `http`, `xh` or `echo`, where the
-    header name or JSON key is right before the hidden value.
+  - anywhere: `NAME=value`, `--option=value`, `user:password` or a URL login, if the hidden part has no `/`;
+  - in `mac_shell` and job commands, before any redirection, `$(…)`, brackets or comment:
+    - `NAME=value` in front of a command or after `export`, also with `/`, or with one whole `$NAME` or
+      `$((NAME+1))` as the value;
+    - a quoted `"Header: value"` or `'{"json": "value"}'` argument of `curl`, `wget`, `http`, `https` or `xh`.
 
-  The value itself can't contain spaces, quotes, brackets, backslashes or `$ & ; | < >`, except `&` in a quoted URL or
-  one whole `$NAME`. Anything else is refused without asking, e.g. `--password value`, a key on its own, `KEY="$(command)"` or a private key block. Then keep the
-  secret in a file on the Mac and run a script that reads it. File content written outside startup, credential, system
-  and `.git` locations is not refused for this; the prompt says that parts of it are hidden.
+  Outside JSON, the value can't contain spaces, quotes, brackets, backslashes or `$ ! & ; | < >`. Exceptions: the
+  variables above (one whole `$NAME` in a header too), `Bearer`, `Basic` or `Token` before a header's value, and `&` in
+  a quoted URL. Anything else is refused without asking, e.g. `--password value`, a key on
+  its own, a `key: value` line, `KEY="$(command)"` or a private key block. Then keep the secret in a file on the Mac
+  and run a script that reads it. File content written outside startup, credential, system and `.git` locations is
+  not refused for this; the prompt says that parts of it are hidden.
 - **Reads outside your project folders** need their own per-session grant, separate from project reads.
 - **Looking at the screen** (capture / list apps & windows) needs one OK per session.
 - Hermes's terminal guards (hardline blocks, dangerous-pattern prompts) run on every `mac_shell` command.

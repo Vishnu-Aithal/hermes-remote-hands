@@ -371,7 +371,7 @@ def _asked_for(fn):
     """[(rule_key, card)] the plugin asks for while fn() runs; approvals granted, nothing sent."""
     asked, names = [], ("_approve", "_ssh", "_ssh_raw", "_reachable", "_guard_command")
     saved = {n: getattr(m, n) for n in names}
-    m._approve = lambda tool, key, reason, cmd="", c="": asked.append((key, reason + cmd + ("\n" + c if c else "")))
+    m._approve = lambda tool, key, reason, cmd="", c="", **_: asked.append((key, reason + cmd + ("\n" + c if c else "")))
     m._ssh, m._ssh_raw = (lambda *a, **k: (0, "", "")), (lambda *a, **k: (0, b"", ""))
     m._reachable, m._guard_command = (lambda: True), (lambda c: None)
     try:
@@ -483,10 +483,10 @@ def test_approval_text_goes_in_the_field_hermes_never_cuts():
 def test_masked_text_is_announced_or_refused():
     # Whatever Hermes masks, only words that can be nothing but data are accepted.
     def run(calls, _approval):
-        def hides(text, *secrets, content=""):
+        def hides(text, *secrets, content="", shell=True):
             red = sys.modules["agent.redact"]
             red.redact_approval_display = lambda t, force=False: _mask(t, secrets)
-            res = m._gate.ask("mac_shell", "k", "Run on Mac: ", text, content)
+            res = m._gate.ask("mac_shell", "k", "Run on Mac: ", text, content, shell=shell)
             return calls.pop() if res["approved"] else None
 
         def _mask(t, secrets):
@@ -509,23 +509,29 @@ def test_masked_text_is_announced_or_refused():
             ("curl 'X-Key: a';evil", "a';evil", "a'"), ("echo '{\"k\":a;evil}' | sh", "a;evil"), ("echo '{ \"evil\"; }' | sh", "evil"),
             ("X=/../bin/sh; a-b=$X y", "$X"), ("TOKEN=x&PATH=. ls", "x&PATH=."), ("' 'https://x/?token=a&PATH=. ls' '", "a&PATH=."),
             ("nohup \\\n A=/bin/sh x", "/bin/sh"), ("curl x \"$(y)\" 'X-Key: a/b'", "a/b"), ("sh <<E\nA=/bin/sh x\nE", "/bin/sh"),
-            ("\"# K=a/../evil '\" x", "a/../evil"), ("x\"\nKey: /../evil \"", "/../evil"), ("exec -a \"Token: rm x", "rm"), ("x\nsk-now:x y", "sk-now"), ("x\nsk-now=x y", "sk-now=x"), ("ftp://x/y z", "ftp:"),
+            ("\"# K=a/../evil '\" x", "a/../evil"), ("x\"\nKey: /../evil \"", "/../evil"), ("token: rm x", "rm"), ("nohup >| curl 'X-Key: a/b' x", "a/b"), ("nohup >| A=/b/sh x", "/b/sh"),
+            ("echo '[ 1 ]; exec -a \"k\": \"/bin/x\" y' | sh", "/bin/x"), ("curl '[ 1 ]; exec -a \"k\": \"/bin/x\" y' | sh", "/bin/x"),
+            ("echo 'X-Key: ab'", "ab"), ("curl '{\"k\": \"a\"}';evil", "a\"}';evil"), ("curl 'X-Key: a';evil", "a';evil"), ("TOKEN=x!!:$:Q", "x!!:$:Q"), ("TOKEN=x!! y", "x!!"), ("nohup \"${x:-\";A=/b/sh\"}\"", "/b/sh"),
+            (": 'x '&TOKEN=a&PATH=. '; ls", "a&PATH=."), ("exec -a \"Token: rm x", "rm"), ("x\nsk-now:x y", "sk-now"), ("x\nsk-now=x y", "sk-now=x"), ("ftp://x/y z", "ftp:"),
             ("'T=$(x):b' y", "$(x)"), ("\"T=`x`:b\" y", "`x`"), ("exec -a \\\ntoken: rm x", "rm"),
             ("exec -a " + "x" * 199 + " token: rm x", "rm"), ("exec -a " + "x" * 400 + "\ttoken: rm x", "rm")):
             assert hides(text, *secrets) is None, text
         for n, text, *secrets in (
             (1, "TOKEN=abc123 make", "abc123"), (2, "A=a1 B=b2 make", "a1", "b2"), (1, "echo 'TOKEN=abc' >> .env", "abc'"),
-            (1, "TOKEN=$T make", "$T"), (1, "export TOKEN=\"${T}\"; make", "${T}"), (1, "export TOKEN=abc; make", "abc;", "abc"), (1, "token: rm x", "rm"), (1, "gh --token=abc x", "abc"), (1, "KEY=a/b/c= make", "a/b/c="), (1, "export KEY=a/b; make", "a/b"),
+            (1, "TOKEN=$T make", "$T"), (1, "export TOKEN=\"${T}\"; make", "${T}"), (1, "export TOKEN=abc; make", "abc;", "abc"), (1, "gh --token=abc x", "abc"), (1, "KEY=a/b/c= make", "a/b/c="), (1, "export KEY=a/b; make", "a/b"),
             (1, "curl -H 'X-Key: a/b' x", "a/b"), (1, "x && curl -H \"Authorization: Bearer $T\" x", "$T"), (1, "curl -u bob:abc x", "abc"),
             (1, "curl 'https://x/?a=1&token=abc&b=2'", "abc"), (1, "git clone https://u:abc@x/y.git", "abc"), (1, "PASS=$((PASS+1)); x", "$((PASS+1))"),
             (1, "curl -H \"Authorization: Bearer abc\" x", "abc"), (1, "curl -d '{\"u\":\"bob\",\"password\":\"abc\"}' x", "abc"),
-            (1, "curl -d '{\"u\": \"bob\", \"password\": \"abc\"}' x", "abc"), (2, "cat\ntoken: abc\npassword = \"def\"", "abc", "def")):
+            (1, "curl -d '{\"u\": \"bob\", \"password\": \"a/b!\"}' x", "a/b!"), (1, "curl 'https://x/?a=1&TOKEN=abc'; x", "abc")):
             keys = set()
             for _ in range(2):
                 k = hides(text, *secrets)
                 assert k and f"{n} hidden value" in k["description"] and "***" in k["display_target"], text
                 keys.add(k["pattern_key"])
             assert len(keys) == 2 and all(":once:" in x for x in keys)
+        for text, secret in (("TOKEN=a/b x", "a/b"), ("curl 'X-Key: a' x", "a'"), ("TOKEN=$X x", "$X")):  # typed text, file content
+            assert hides(text, secret, shell=False) is None, text
+        assert hides("TOKEN=abc x", "abc", shell=False)
         k = hides("Write /tmp/x", "abc d", content="see abc d")  # plain file content: announced only
         assert "parts of the content" in k["description"] and k["display_target"].endswith("see ***")
         assert hides("Write /tmp/sk-now", "sk-now", content="x") is None
@@ -618,7 +624,7 @@ def test_job_folder_never_reaches_tmux_and_jobs_have_their_own_grant():
     cwd = "~/Code/#(touch pwned)"
     m._reachable_saved, m._reachable = m._reachable, lambda: True
     approve, guard = m._approve, m._guard_command
-    m._approve, m._guard_command = (lambda *a: None), (lambda c: None)
+    m._approve, m._guard_command = (lambda *a, **k: None), (lambda c: None)
     m._ssh = lambda c, **k: ran.append(c) or (0, "/Users/u/Code/x\n", "")
     try:
         m.mac_process({"action": "start", "name": "a", "command": "ls", "cwd": cwd})
