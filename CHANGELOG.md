@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.4 — 2026-12-25
+- **Security:** on Hermes 1.1.0 and later, `mac_computer_use` accepted Hermes's new `run_steps` and `program` actions and
+  forwarded them without this plugin's approval prompt, so a batch could type text and press Return on the Mac
+  unasked (Hermes's hard blocks still applied). The tool now has its own list of supported actions and refuses
+  everything else before contacting the Mac; every input action always asks, whatever Hermes's action table says.
+  Hermes versions before 1.1.0 don't have these actions. New offline tests.
+- `capture_after` now needs the same per-session OK as looking at the screen, since it returns a screenshot.
+
 ## 0.5.3 — 2026-11-12
 - Bypass guard: the control-socket check (`ssh … -S <socket>` / `ControlPath`) is now linear time. The old
   `\bssh\b.*(…)` regex grew with the square of the number of `ssh` words, so one large argument (e.g. a

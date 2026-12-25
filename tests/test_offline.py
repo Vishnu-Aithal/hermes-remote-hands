@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
@@ -266,6 +267,99 @@ def test_screen_backend_settings_and_grants():
     handler = cu.make_handler(lambda: Path(os.environ["HERMES_HOME"]))
     err = json.loads(handler({"action": "capture"}))["error"]  # no approval prompt when unconfigured
     assert "not configured" in err, err
+
+
+def _with_fake_hermes(fn):
+    """Run fn(cu, asked, sent) against stand-ins for the Hermes modules mac_cu imports: a core whose action table has
+    actions this plugin doesn't know, and marks nothing as needing approval (the worst case for us)."""
+    known = ["capture", "click", "double_click", "right_click", "middle_click", "drag", "scroll", "type", "key",
+             "set_value", "wait", "list_apps", "list_windows", "focus_app"]
+    actions = [*known, "run_steps", "program", "brand_new_action"]
+    asked, sent = [], []
+
+    def approve(_tool, _description, rule_key=None):
+        asked.append(rule_key)
+        return {"approved": True}
+
+    def dispatch(_backend, action, _args, session_id=None):
+        sent.append(action)
+        return json.dumps({"ok": True})
+
+    tool = types.ModuleType("tools.computer_use.tool")
+    tool.__dict__.update(
+        _reject_unsafe=lambda action, args: None, _summarize_action=lambda action, args: action, _dispatch=dispatch,
+        _ACTIONS={a: types.SimpleNamespace(destructive=False) for a in actions},
+        reset_screenshot_dedup=lambda sid: None, _scoped_sid=lambda sid: sid)
+    schema = types.ModuleType("tools.computer_use.schema")
+    schema.COMPUTER_USE_SCHEMA = {"name": "computer_use", "description": "core", "parameters": {"properties": {
+        "action": {"type": "string", "enum": list(actions)}, "steps": {"type": "array"},
+        "capture_after": {"type": "boolean", "description": "(run_steps: after the last step)"}}}}
+    pkg, sub, approval = (types.ModuleType(n) for n in ("tools", "tools.computer_use", "tools.approval"))
+    pkg.__path__, sub.__path__, sub.tool, sub.schema = [], [], tool, schema
+    approval.request_tool_approval = approve
+    fakes = {"tools": pkg, "tools.computer_use": sub, "tools.computer_use.tool": tool,
+             "tools.computer_use.schema": schema, "tools.approval": approval}
+    saved = {k: sys.modules.get(k) for k in fakes}
+    sys.modules.update(fakes)
+    try:
+        configure(**GOOD)
+        cu = _load("_rh_offline_cu_actions", "mac_cu.py")
+        cu.configure(settings_fn=m._node)
+        import threading
+        cu._backend_for = lambda key, home: (cu._backends.setdefault(key, object()),
+                                             cu._call_locks.setdefault(key, threading.RLock()))
+        fn(cu, asked, sent)
+        cu._backends.clear()
+        return known, schema
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+
+def test_unknown_screen_actions_never_reach_the_mac():
+    # Hermes 1.1 added `run_steps` (a batch of inputs) and `program`; 0.5.3 forwarded both with no approval prompt.
+    def check(cu, asked, sent):
+        h = cu.make_handler(lambda: Path(os.environ["HERMES_HOME"]))
+        steps = [{"action": "type", "text": "echo hi"}, {"action": "key", "keys": "return"}]
+        for args in ({"action": "run_steps", "steps": steps}, {"action": " RUN_STEPS ", "steps": steps},
+                     {"action": "program", "code": "x"}, {"action": "brand_new_action"}):
+            assert "not supported" in json.loads(h(args, session_id="s"))["error"], args
+        assert asked == [] and sent == [], (asked, sent)
+        s = cu.schema()["parameters"]["properties"]
+        assert set(s["action"]["enum"]) == cu._SUPPORTED and "steps" not in s, s
+        assert "run_steps" not in json.dumps(s)
+
+    known, core = _with_fake_hermes(check)
+    core_props = core.COMPUTER_USE_SCHEMA["parameters"]["properties"]
+    assert "steps" in core_props and "run_steps" in core_props["action"]["enum"]  # core's own schema is untouched
+
+
+def test_every_screen_action_asks_first():
+    def check(cu, asked, sent):
+        h = cu.make_handler(lambda: Path(os.environ["HERMES_HOME"]))
+        for action in sorted(cu._INPUT):
+            asked.clear(), sent.clear()
+            assert json.loads(h({"action": action, "text": "a", "keys": "a", "value": "a"}, session_id="s"))["ok"]
+            assert len(asked) == 1 and asked[0].startswith(f"mac_cua:{action}:background"), (action, asked)
+            assert sent == [action]
+        for action in sorted(cu._OBSERVE):
+            asked.clear()
+            h({"action": action}, session_id="s")
+            assert asked == ["mac_cua:observe:background"], (action, asked)
+        # A follow-up screenshot needs the look-at-the-screen grant, shared with `capture` whatever the delivery mode.
+        asked.clear()
+        h({"action": "click", "element": 1, "capture_after": True, "delivery_mode": "foreground"}, session_id="s")
+        assert asked == ["mac_cua:observe:background", "mac_cua:click:foreground"], asked
+        # A denial sends nothing.
+        sent.clear()
+        sys.modules["tools.approval"].request_tool_approval = lambda *a, **k: {"approved": False, "message": "no"}
+        assert json.loads(h({"action": "type", "text": "a"}, session_id="s"))["error"] == "no" and sent == []
+
+    known, _ = _with_fake_hermes(check)
+    assert len(known) == 14
 
 
 if __name__ == "__main__":

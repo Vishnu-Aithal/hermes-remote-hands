@@ -83,12 +83,15 @@ cu(action="capture", mode="ax", app="Calculator")
 state = json.dumps(m._backends[SID]._session.last_window_state, ensure_ascii=False)
 shown = re.findall(r'AXStaticText = \\"\W*([0-9.,]+)\\"', state)
 blocked = handler({"action": "key", "keys": "cmd+ctrl+q"}, session_id=SID)
+batch = handler({"action": "run_steps", "steps": [{"action": "key", "keys": "escape"}]}, session_id=SID)
 subprocess.run(["ssh", "-T", "-o", "BatchMode=yes", "--", host, "osascript -e 'quit app \"Calculator\"'"], timeout=30)
 m.release(session_id=SID)
 if "42" not in shown:
     fail(f"display reads {shown or 'nothing'}, expected 42")
 if "blocked key combo" not in blocked:
     fail(f"lock-screen combo was not blocked: {blocked[:200]}")
+if "not supported" not in batch:
+    fail(f"a batch of inputs was not refused: {batch[:200]}")
 if m._backends:
     fail("session not released")
 print("PASS: mac_computer_use capture, element clicks, hard blocks and release work (7 x 6 = 42)")

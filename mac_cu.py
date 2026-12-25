@@ -13,6 +13,8 @@ Approval policy (stricter than the server screen, because this is the user's per
     so approving one keystroke can't turn a focused Terminal into an unrestricted shell; the prompt shows the
     full text. ``per_session`` restores one grant per action.
   * other input actions — one grant per action + delivery mode, as in the built-in tool.
+  * anything not listed here is refused: Hermes adds actions over time (1.1 added ``run_steps`` and ``program``,
+    which send several inputs in one call), and one this file has no approval rule for must not reach the Mac.
 """
 
 from __future__ import annotations
@@ -37,7 +39,12 @@ _start_locks: dict[str, threading.Lock] = {}
 _generation: dict[str, int] = {}   # bumped on release: a start that began before it must not be cached
 _remote_mod = None
 
+# Every action the Mac tool accepts, with its approval class. This list is ours on purpose: deriving it from Hermes's
+# action table would expose new actions on the Mac before they have an approval rule.
 _OBSERVE = frozenset({"capture", "list_apps", "list_windows"})
+_INPUT = frozenset({"click", "double_click", "right_click", "middle_click", "drag", "scroll", "type", "key",
+                    "set_value", "focus_app"})
+_SUPPORTED = _OBSERVE | _INPUT | {"wait"}
 
 # Hermes internals this tool relies on. Checked on every call so a Hermes update that renames one fails closed
 # with a clear message instead of silently skipping a safety step.
@@ -242,17 +249,22 @@ def make_handler(hermes_home_fn):
         action = (args.get("action") or "").strip().lower()
         if not action:
             return json.dumps({"error": "missing `action`"})
+        if action not in _SUPPORTED:
+            return json.dumps({"error": f"`{action}` is not supported by mac_computer_use; nothing was sent to the Mac",
+                               "hint": "Send one action per call. Supported: " + ", ".join(sorted(_SUPPORTED))})
         if (err := T._reject_unsafe(action, args)) is not None:
             return err
-        scopes = (["observe"] if action in _OBSERVE else []) + (
-            [action] if action in T._ACTIONS and T._ACTIONS[action].destructive else []) + (
+        # capture_after returns a screenshot too, so it needs the same grant as looking at the screen.
+        scopes = (["observe"] if action in _OBSERVE or args.get("capture_after") else []) + (
+            [action] if action in _INPUT else []) + (
             ["bring_to_front"] if args.get("bring_to_front") or (action == "focus_app" and args.get("raise_window"))
             else [])
         grants = _shell_grants(home) if action in _PER_TEXT else ""
         for scope in scopes:
             summary = "look at the screen (capture / list apps & windows)" if scope == "observe" \
                 else T._summarize_action(scope, args)
-            rule_key, description = _approval(action, scope, args, summary, grants, name=mac_name)
+            rule_key, description = _approval(action, scope, {} if scope == "observe" else args, summary, grants,
+                                              name=mac_name)
             if (err := _approve(rule_key, description, scope)) is not None:
                 return err
         sid = str(session_id or "")
@@ -284,6 +296,11 @@ def schema(name: str = "Mac") -> dict[str, Any]:
     from tools.computer_use.schema import COMPUTER_USE_SCHEMA
     s = copy.deepcopy(COMPUTER_USE_SCHEMA)
     s["name"] = "mac_computer_use"
+    props = s["parameters"]["properties"]  # offer only what the handler accepts (see _SUPPORTED)
+    props["action"]["enum"] = [a for a in props["action"]["enum"] if a in _SUPPORTED]
+    props.pop("steps", None)
+    if "capture_after" in props:
+        props["capture_after"]["description"] = "If true, include a fresh capture after the action."
     s["description"] = (
         f"Drive the screen of the USER'S OWN MAC ({name}, over SSH) — same actions and arguments as computer_use. "
         "Use this for anything in the user's Mac apps; `computer_use` drives the SERVER's own virtual screen "

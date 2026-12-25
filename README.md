@@ -269,6 +269,7 @@ approved one exact text at a time.
 
 - macOS only (zsh login shell, cua-driver's macOS daemon). The Mac must be awake; a locked screen gives empty
   captures (the tools say so), and screen control needs your user logged in at the console.
+- One screen action per call: Hermes 1.1's batched inputs (`run_steps`, `program`) are refused on the Mac.
 - No "user is typing" detection: input from you and the agent at the same moment can interleave.
 - cua-driver versions other than 0.44.0 log a warning until verified with the self-test.
 - Changing `name` or `projects_dir` updates the tool descriptions after a restart (the handlers use new values at once).
